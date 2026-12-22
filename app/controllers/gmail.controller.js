@@ -189,6 +189,8 @@ export const sendEmailController = async (
   attachmentIds = [],
   files = [],
   draftId = null,
+  // attachments already stored in Cloudinary (e.g. by a scheduled email)
+  extraStoredAttachments = [],
 ) => {
   try {
     const account = await getGmailAccountByIdService(gmailAccountId, userId);
@@ -206,6 +208,9 @@ export const sendEmailController = async (
         draftId,
         attachmentIds,
       );
+    }
+    if (extraStoredAttachments.length) {
+      storedAttachments = [...storedAttachments, ...extraStoredAttachments];
     }
 
     // processedFiles will convert the newly uploaded files into a format suitable for sending via Gmail API,

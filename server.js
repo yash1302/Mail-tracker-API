@@ -1,5 +1,6 @@
 import app from "./app/app.js";
 import "./app/cron/checkReplies.js";
+import "./app/cron/sendScheduledEmails.js";
 
 const PORT = process.env.PORT || 5000;
 

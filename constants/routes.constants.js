@@ -4,6 +4,15 @@ export const routesConstants = {
   DRAFT: "/api/draft",
   FOLLOWUP: "/api/followup",
   AI_REPLY: "/api/ai",
+  SCHEDULE: "/api/schedule",
+};
+
+export const scheduleRoutesConstants = {
+  SCHEDULE_EMAIL: "/",
+  GET_SCHEDULED_EMAILS: "/",
+  GET_SCHEDULED_EMAIL: "/:scheduledEmailId",
+  UPDATE_SCHEDULED_EMAIL: "/:scheduledEmailId",
+  CANCEL_SCHEDULED_EMAIL: "/:scheduledEmailId/cancel",
 };
 
 export const authRoutesConstants = {

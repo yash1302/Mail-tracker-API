@@ -7,7 +7,8 @@ import { routesConstants } from "../constants/routes.constants.js";
 import draftRoutes from "./routes/draft.routes.js";
 import followUpRoutes from "./routes/followup.routes.js";
 import aiRouter from "./routes/ai.routes.js";
-const { AUTH, GMAIL, DRAFT, FOLLOWUP, AI_REPLY } = routesConstants;
+import scheduleRoutes from "./routes/scheduledEmail.routes.js";
+const { AUTH, GMAIL, DRAFT, FOLLOWUP, AI_REPLY, SCHEDULE } = routesConstants;
 
 mongoConnection();
 
@@ -29,6 +30,7 @@ const routes = [
   { path: DRAFT, route: draftRoutes },
   { path: FOLLOWUP, route: followUpRoutes },
   { path: AI_REPLY, route: aiRouter },
+  { path: SCHEDULE, route: scheduleRoutes },
 ];
 
 routes.forEach(({ path, route }) => {
