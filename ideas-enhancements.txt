@@ -1,68 +1,319 @@
-- enhance or we can increase generate mail feature by generating a small or medium size context form AI instead of sending every mail as context
-- we can save gmail generated from AI to draft
-- we can fill out own information and give job description or information in an field based on which AI would write mail like the initial mail also
-- add cron job to refresh or fetch replies every night
-- fix followup count on dashboard while sending email user wants to send it 3 times and rn even after sending followup it say followup needed are 2 even afeter sending to 1st followup
-- look properly into followup feature
-- look into feature that can we maintain table for which company we sent mail and what is its analytics. For eg : from single company we sent mails to 4 people then how many of them replied
-- schedule email sending
-- we can show thread understanding based on all the followups and replies i.e 
-Thread Summary:
-Recruiter interested in Node.js role.
-Waiting for availability confirmation.
-- AI Rewrite
+MAIL TRACKER - IDEAS AND ENHANCEMENTS
+=====================================
+Last checked against the backend code: 2026-12-22
+Statuses cover this API repo only. Frontend work is not tracked here.
 
-Buttons like:
+STATUS
+  [x] Done
+  [~] Partly done (what is missing is noted)
+  [ ] Not started
+  [!] Bug to fix
 
-✨ Improve Writing
-✨ Shorten
-✨ Make Friendly
-✨ More Professional
-✨ Fix Grammar
+  (NEW) = added on 2026-12-22, not in the original list
 
-Very useful.
+CONTENTS
+  1. Done
+  2. Bugs to fix
+  3. Follow-ups
+  4. AI writing
+  5. Job search
+  6. Contacts and deliverability
+  7. Analytics
+  8. Sending and inbox
+  9. Security and code quality
+ 10. Suggested order
 
-- Smart Tone Controls
-Professional
-Friendly
-Persuasive
-Concise
-Recruiter-style
-Sales-style
 
-- AI Follow-up Generator
+1. DONE
+-------
+[x] Schedule email sending
+    Create, list, edit and cancel. Checked every minute, with retries.
+    API: /api/schedule
 
-Generate:
+[x] Personalize emails for each person
+    {{firstName}} style placeholders with fallbacks, preview and validation.
+    Follow-ups reuse the values from the first email.
+    API: /api/personalize/preview, /api/personalize/validate
 
-1st follow-up
-2nd follow-up
-breakup email
+[x] Upload a sheet with all recipient data
+    CSV only, up to 500 rows and 5 MB. Excel support is in section 6.
+    API: /api/personalize/parse-sheet
 
-based on:
+[x] Store each person's details as variables and autofill them
+    Contacts are saved after a personalized send and reused in the next one.
+    API: /api/contacts
 
-thread history
-opens/clicks
-previous followups
+[x] Cron job to fetch replies
+    Runs every 4 hours and on server start (the original idea was nightly).
 
-Huge value.
+[x] Date filter for stats
+    today, 7d, 30d, quarter, year. The reply numbers are wrong when a filter
+    is on, see section 2.
 
-personlizing emails for each and every other person - 
-uploading sheet which contains all the data -
-unsubscribe email i.e dont send follouwps - 
-show button that person is not interested - 
-filtering for stats - done
-check if email has been delivered
-open email in case of outlook
-prepare cover letter for companies and attach in email
-auto send followup
-schedule email sending
-Bounce Detection -> Detect bounced/failed emails and mark contacts accordingly
-store person email and all as variables and autofill them
---Application Analytics Dashboard
--->Purpose: Give the user a clear overview of their job-search progress.
---Resume & Email Matching Based on JD
--->Purpose: When the user adds a Job Description, MailTracker analyzes the JD against their resume and proposed email.
---Resume & Email Enhancement Suggestions
--->Don't just show matching. Give the user actionable improvements.
---Generate First Email Based on JD
--->   This would connect directly to your existing Gmail functionality.
+[x] AI reply generation from the thread
+    API: /api/ai/generate-reply
+
+[x] (NEW) Users can only reach their own data
+    Logged-in routes take the user id from the login token and check the owner
+    of the record. AI replies now need a login too. The Gmail connect flow is
+    still open, see section 9.
+
+
+2. BUGS TO FIX
+--------------
+[!] "Follow-up needed" count on the dashboard is wrong
+    Reported: it still says 2 after a follow-up has been sent.
+    Cause: the count compares threads older than 7 days with follow-ups
+    created inside the selected date range. With the 7d filter these never
+    overlap, so every old unreplied thread is counted, followed up or not.
+    Fix: use the same rule as the follow-up list (active, fewer than 3 sent,
+    nextFollowUpDate has passed).
+    Where: getDashboardKPIController in gmail.controller.js
+
+[!] (NEW) Reply count and reply rate are 0 when a date filter is on
+    Cause: the filter uses sentAt, but replies are saved with receivedAt only.
+    Where: getDashboardKPIController in gmail.controller.js
+
+[!] (NEW) Open tracking does not work
+    The tracking pixel is added to emails, but there is no /t/open route and
+    no opensCount field on the message model, so opens are never recorded.
+
+[!] (NEW) Some replies are never detected
+    A reply with a single body part (for example plain text) hits an undefined
+    htmlPart variable and is skipped with an error.
+    Where: checkRepliesController in followup.controller.js
+
+[!] (NEW) Bounce messages are counted as replies
+    Any message in the thread that is not from the user is saved as a reply,
+    including delivery failures. This also stops the follow-up.
+
+[!] (NEW) Snooze does nothing
+    It changes the status but not nextFollowUpDate, so a due follow-up stays
+    in the list. Snooze should move the date forward.
+
+[!] (NEW) Only one draft attachment is sent
+    If several saved attachments are selected, only the first is returned.
+    Where: getAttachmentsMetaByDraftIdService in draft.services.js
+
+[!] (NEW) Email and password login always fails
+    findUserByEmailService searches by googleId instead of email.
+    Where: user.services.js. Fix it, or remove password login if only Google
+    sign-in is wanted.
+
+
+3. FOLLOW-UPS
+-------------
+[~] Review the follow-up feature properly
+    Reviewed for this update. The problems found are in section 2.
+    Still open: the limit (3) and the gap (7 days) are fixed in code.
+
+[ ] Auto-send follow-ups
+    Send when due, and stop on a reply, bounce, unsubscribe or "not
+    interested". Can reuse the scheduled email dispatcher.
+
+[~] AI follow-up generator (1st, 2nd and breakup email)
+    Done: writes a follow-up from the thread history.
+    Missing: the prompt always says "follow-up number 1", and clicks and opens
+    are not used. Needs the real follow-up count and a breakup email type.
+
+[ ] "Not interested" button
+    Mark the person as not interested and stop their follow-ups.
+
+[ ] (NEW) Follow-up plan for each email
+    Choose the number of follow-ups and the gap when sending, for example
+    after 3, 7 and 14 days. Builds on auto-send.
+
+[ ] (NEW) Skip weekends and send in the recipient's working hours
+
+
+4. AI WRITING
+-------------
+[ ] Use a short thread summary as AI context
+    The full thread is sent to the AI on every request. Save a short summary
+    on the thread and send that plus the latest messages.
+
+[ ] Thread summary for the user
+    Example:
+      Recruiter interested in Node.js role.
+      Waiting for availability confirmation.
+    Can use the same saved summary as the idea above.
+
+[ ] AI rewrite buttons
+    Improve writing, Shorten, Make friendly, More professional, Fix grammar
+
+[~] Smart tone controls
+    Professional, Friendly, Persuasive, Concise, Recruiter-style, Sales-style
+    Done: the API accepts a tone as free text.
+    Missing: a fixed list of tones with clear instructions for each.
+
+[~] Save AI-generated emails to drafts
+    Done: the draft API can store any email.
+    Missing: a save option for the AI result, linked to its thread.
+
+[~] (NEW) Separate "reply" from "follow-up" when generating
+    The prompt supports both, but the API always asks for a follow-up, even
+    when the person has replied. Choose the type from the last message.
+
+[ ] (NEW) Use the user's own name and signature in AI emails
+    The prompt example has one fixed name in it, which could end up in other
+    users' emails.
+
+[ ] (NEW) Sort replies by intent
+    Interested, Interview invite, Needs information, Rejected, Out of office.
+    Out of office should delay the follow-up instead of stopping it.
+
+[ ] (NEW) Subject line suggestions
+    Offer 3 options and show which past subjects got the most replies.
+
+
+5. JOB SEARCH
+-------------
+[ ] (NEW) User profile and resume storage
+    Skills, experience, links and one or more resumes. Every other idea in
+    this section needs this first.
+
+[ ] Generate the first email from a job description
+    The user adds their own information and pastes the JD, and AI writes the
+    first email, ready to send through Gmail.
+    (Listed twice in the original file, merged here.)
+
+[ ] Match resume and email against the JD
+    Show a match score, matching skills and missing keywords.
+
+[ ] Suggest resume and email improvements
+    Give specific changes to make, not only a score. Never add skills or
+    experience the user does not have.
+
+[ ] Prepare a cover letter for each company and attach it
+    Generate from the JD and profile, let the user edit it, attach as PDF.
+
+[ ] (NEW) Application tracker
+    One record per application: company, role, JD link, contacts, threads and
+    stage (Applied, Replied, Interview, Offer, Rejected).
+    Also provides the data for the dashboard in section 7.
+
+[ ] (NEW) Interview reminders
+    Find interview dates in replies and offer a calendar event. Creating it
+    directly needs an extra Google permission.
+
+
+6. CONTACTS AND DELIVERABILITY
+------------------------------
+[ ] Unsubscribe
+    Add an unsubscribe link, mark the contact, and block follow-ups and new
+    emails to them. The contact model has a commented placeholder for this.
+
+[ ] Bounce detection
+    Detect failed emails, mark the contact as bounced and stop follow-ups.
+    Also fixes bounces being counted as replies (section 2).
+
+[ ] Check if an email was delivered
+    Gmail does not confirm delivery, so show "Sent" or "Bounced" and treat no
+    bounce as probably delivered. Depends on bounce detection.
+
+[ ] Open email in case of Outlook
+    Needs clarifying: open tracking for recipients who use Outlook, or support
+    for connecting Outlook accounts? Outlook often blocks images, so tracking
+    opens there will be unreliable either way.
+
+[ ] (NEW) Excel (.xlsx) upload
+    These files are rejected today with a message to save as CSV.
+
+[ ] (NEW) Contact tags and lists
+    Group people (Recruiters, Referrals, Founders) and send to a group.
+
+[ ] (NEW) Warn before emailing the same person again
+    Show the last contact date and any open thread before sending.
+
+
+7. ANALYTICS
+------------
+[ ] Company table
+    For each company: people emailed, replies, clicks and reply rate.
+    Example: 4 people emailed at one company, 2 replied.
+    Contacts already have a company field, but it is only filled for
+    personalized sends. Fall back to the email domain.
+
+[~] Application analytics dashboard
+    Purpose: a clear overview of job-search progress.
+    Done: email stats (sent, replied, clicked, follow-ups, drafts).
+    Missing: application stages, which need the tracker in section 5.
+
+[ ] (NEW) Best time to send
+    Reply rate by weekday and hour, offered as a suggestion when scheduling.
+
+[ ] (NEW) Template performance
+    Reply rate per template. Personalized emails already store theirs.
+
+[ ] (NEW) Clicks per link
+    Show which link was clicked (resume, portfolio, GitHub), not just a total.
+
+[ ] (NEW) Weekly summary email
+    Sent, replies, follow-ups due and threads waiting for an answer.
+
+
+8. SENDING AND INBOX
+--------------------
+[ ] (NEW) Daily sending limit per Gmail account
+    Spread large sends over time to stay inside Gmail limits and protect the
+    account from being flagged.
+
+[ ] (NEW) Undo send
+    Hold each email for 10 to 30 seconds with a cancel option.
+
+[ ] (NEW) Faster reply detection
+    Use Gmail push notifications instead of checking every 4 hours. Keep the
+    cron job as a backup.
+
+[ ] (NEW) Notifications
+    Tell the user about a new reply, a due follow-up, a failed scheduled email
+    or a disconnected Gmail account.
+
+[ ] (NEW) Template library
+    Reusable templates, separate from drafts.
+
+
+9. SECURITY AND CODE QUALITY (all NEW)
+--------------------------------------
+Do first:
+
+[!] Stop tracking .env in git
+    The committed values look like placeholders, but the file is tracked, so
+    real keys could be pushed by accident.
+    Fix: add .env to .gitignore, run "git rm --cached .env" and keep a
+    .env.example.
+
+[!] Secrets are exposed in logs and responses
+    CLIENT_SECRET is printed on startup, OTP codes are saved in the logs, and
+    the Gmail accounts API returns access tokens and the full user record.
+
+[!] Sign the state value in the Gmail connect flow
+    It is a plain user id today, so it can be changed to link a Gmail account
+    to a different user.
+
+[!] Validate click-tracking links
+    The redirect accepts any URL, so it can be used for phishing. Only allow
+    links that were in the original email.
+
+Then:
+
+[ ] Limit OTP attempts and add rate limits to login, OTP and AI routes
+[ ] Encrypt stored Gmail tokens
+[ ] Set size and count limits on email attachments
+[ ] Return an error status when AI generation fails (it returns 201 today)
+[ ] Add pagination to the email list (it loads every message today)
+[ ] Check each thread once per reply run (it checks once per message today)
+[ ] Share the email-building code used by first emails and follow-ups
+[ ] Add tests, starting with templates, CSV parsing and dashboard numbers
+[ ] Write the README (setup, environment variables, API list)
+
+
+10. SUGGESTED ORDER
+-------------------
+1. Security items marked [!] in section 9
+2. Bugs in section 2, so the dashboard and replies can be trusted
+3. Bounce detection, unsubscribe and "not interested"
+4. Auto-send follow-ups (needs step 3, so it knows when to stop)
+5. User profile and resume, then first email from a JD
+6. Application tracker, company table and analytics dashboard
+7. AI rewrite, tones and thread summary
