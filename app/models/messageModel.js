@@ -39,6 +39,11 @@ const messageSchema = new mongoose.Schema({
   isReplied: { type: Boolean, default: false },
   sentAt: Date,
   receivedAt: Date,
+  // personalized emails: the template before rendering and the values used for
+  // this recipient (subject/htmlBody above hold what the recipient received)
+  templateSubject: { type: String, default: undefined },
+  templateHtml: { type: String, default: undefined },
+  variables: { type: Map, of: String, default: undefined },
   createdAt: { type: Date, default: Date.now },
 });
 

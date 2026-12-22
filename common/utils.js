@@ -113,6 +113,16 @@ export const replaceLinksWithTracking = (html, trackingId) => {
   );
 };
 
+// Email headers must be ASCII. Non-ASCII text (e.g. a personalized subject with
+// "José") is encoded as RFC 2047 UTF-8 base64; CR/LF are removed so a value can
+// never inject another header.
+export const encodeHeaderValue = (value = "") => {
+  const clean = String(value).replace(/[\r\n]+/g, " ");
+  // eslint-disable-next-line no-control-regex
+  if (/^[\x00-\x7F]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
+};
+
 export const stripHtml = (html) => {
   if (!html) return "";
   return html
@@ -171,6 +181,23 @@ const getResourceType = (mimeType) => {
   return "raw"; // 🔥 pdf, doc, zip, etc.
 };
 
+// Cloudinary rejects public_ids containing characters like & # ? % ' or
+// non-ASCII letters, so keep only safe characters. The original name is still
+// stored in `filename` and used as the attachment name in the email.
+const toSafePublicId = (originalName = "") => {
+  const safeName =
+    originalName
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "") // é -> e
+      .replace(/[^A-Za-z0-9._-]+/g, "_")
+      .replace(/_+/g, "_")
+      .replace(/^[_.]+|[_.]+$/g, "")
+      .slice(0, 100) || "file";
+
+  const uniqueSuffix = Math.random().toString(36).slice(2, 8);
+  return `${Date.now()}_${uniqueSuffix}_${safeName}`;
+};
+
 const uploadFilesToCloudinary = async (files = [], draftId, messageId) => {
   if (!files.length) return [];
 
@@ -188,7 +215,7 @@ const uploadFilesToCloudinary = async (files = [], draftId, messageId) => {
 
             access_mode: "public",
 
-            public_id: `${Date.now()}_${file.originalname.replace(/\s+/g, "_")}`,
+            public_id: toSafePublicId(file.originalname),
 
             overwrite: false,
           },

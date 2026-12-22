@@ -12,8 +12,15 @@ import {
   incrementClickCountService,
   insertGmailAccountService,
 } from "../services/gmail.services.js";
+import { createHttpError } from "../../common/httpError.js";
+import {
+  normalizeEmail,
+  preparePersonalizedSend,
+  saveContactsFromSend,
+} from "../services/personalization.services.js";
 import utils, {
   addTrackingPixel,
+  encodeHeaderValue,
   getOAuthClient,
   linkifyIfNeeded,
   replaceLinksWithTracking,
@@ -191,10 +198,47 @@ export const sendEmailController = async (
   draftId = null,
   // attachments already stored in Cloudinary (e.g. by a scheduled email)
   extraStoredAttachments = [],
+  // personalization options (all optional), see PERSONALIZATION_REQUIREMENTS.md:
+  // { recipients, onMissing, useContacts, guessFromEmail, saveContacts }
+  personalization = {},
 ) => {
   try {
     const account = await getGmailAccountByIdService(gmailAccountId, userId);
     if (!account) throw new Error(GMAILACCOUNTNOTFOUND);
+
+    const {
+      recipients: recipientsInput = [],
+      onMissing = "reject",
+      useContacts = true,
+      guessFromEmail = false,
+      saveContacts = true,
+    } = personalization || {};
+
+    // `recipients` alone is enough: their emails become the To list
+    if (!to?.length && recipientsInput.length) {
+      to = recipientsInput.map((r) => r.email);
+    }
+    if (!to?.length) {
+      throw createHttpError(400, "At least one recipient is required");
+    }
+
+    // Renders the template for every recipient up front. Throws 422 before
+    // anything is sent if values are missing (unless onMissing says otherwise).
+    // Templates without {{placeholders}} are sent exactly as before.
+    const prepared = await preparePersonalizedSend({
+      userId,
+      senderEmail: account.email,
+      subject,
+      html,
+      to,
+      recipients: recipientsInput,
+      onMissing,
+      useContacts,
+      guess: guessFromEmail,
+    });
+    const recipientsToSend = prepared.active
+      ? to.filter((r) => prepared.byEmail.has(normalizeEmail(r)))
+      : to;
 
     // getOAuthClient will create a new OAuth client instance with the account's refresh token,
     // which allows us to make authenticated requests to Gmail API on behalf of the user.
@@ -224,13 +268,17 @@ export const sendEmailController = async (
     const batch_size = 5;
     const results = [];
 
-    for (let i = 0; i < to.length; i += batch_size) {
-      const batch = to.slice(i, i + batch_size);
+    for (let i = 0; i < recipientsToSend.length; i += batch_size) {
+      const batch = recipientsToSend.slice(i, i + batch_size);
 
       const batchPromises = batch.map(async (recipient) => {
+        // personalized subject/body for this recipient (or the plain template)
+        const personalized = prepared.byEmail.get(normalizeEmail(recipient));
+        const recipientSubject = personalized ? personalized.subject : subject;
         try {
           const trackingId = uuidv4();
-          let finalHtml = html;
+          // render placeholders first, so links inside values get tracked too
+          let finalHtml = personalized ? personalized.html : html;
 
           finalHtml = sanitizeEmailHtml(finalHtml);
           // finalHtml = linkifyIfNeeded(finalHtml);
@@ -244,7 +292,7 @@ export const sendEmailController = async (
             `To: ${recipient}`,
             cc?.length ? `Cc: ${cc.join(", ")}` : null,
             bcc?.length ? `Bcc: ${bcc.join(", ")}` : null,
-            `Subject: ${subject}`,
+            `Subject: ${encodeHeaderValue(recipientSubject)}`,
             `From: ${account.email}`,
             `Date: ${new Date().toUTCString()}`,
             "MIME-Version: 1.0",
@@ -338,7 +386,7 @@ export const sendEmailController = async (
             threadId,
             userId,
             gmailAccountId,
-            subject,
+            subject: recipientSubject,
             participants,
           });
 
@@ -353,10 +401,16 @@ export const sendEmailController = async (
             to: [recipient],
             cc,
             bcc,
-            subject,
+            subject: recipientSubject,
             htmlBody: finalHtml,
             textBody: stripHtml(finalHtml),
             bodyPreview: stripHtml(finalHtml).slice(0, 200),
+            // the template and the values used, so follow-ups can reuse them
+            ...(personalized && {
+              templateSubject: subject,
+              templateHtml: prepared.templateHtml,
+              variables: personalized.variables,
+            }),
             trackingId,
             direction: "outgoing",
             attachmentsMeta: [
@@ -383,9 +437,9 @@ export const sendEmailController = async (
             gmailAccountId,
           });
 
-          return { success: true };
+          return { recipient, success: true };
         } catch (error) {
-          return { success: false, error: error.message };
+          return { recipient, success: false, error: error.message };
         }
       });
 
@@ -395,10 +449,27 @@ export const sendEmailController = async (
       await new Promise((res) => setTimeout(res, 1000));
     }
 
+    // remember the values used for each recipient so the next email autofills
+    // them. A failure here must not turn a successful send into an error.
+    if (prepared.active && saveContacts) {
+      const sentItems = results
+        .filter((r) => r.success)
+        .map((r) => prepared.byEmail.get(normalizeEmail(r.recipient)))
+        .filter((item) => item && Object.keys(item.provided || {}).length);
+      try {
+        await saveContactsFromSend(userId, sentItems);
+      } catch (error) {
+        console.error("Save contacts after send failed:", error.message);
+      }
+    }
+
     return {
       success: true,
-      total: to.length,
+      total: recipientsToSend.length,
+      personalized: prepared.active,
       results,
+      // recipients not sent because of onMissing: "skip"
+      skipped: prepared.skipped,
     };
   } catch (error) {
     console.error("Send Email Error:", error);

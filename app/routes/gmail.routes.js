@@ -14,6 +14,11 @@ import { gmailRoutesConstants } from "../../constants/routes.constants.js";
 import { responseHandler } from "../../common/messageHandlers.js";
 import upload from "../middleware/multer.js";
 import { authenticateJwtToken } from "../../middleware/authentication.middleware.js";
+import {
+  parseBooleanFlag,
+  parseOnMissing,
+  parseRecipientsInput,
+} from "../services/personalization.services.js";
 
 const {
   CONNECT,
@@ -27,6 +32,14 @@ const {
 } = gmailRoutesConstants;
 
 const gmailRoutes = express.Router();
+
+// multipart sends arrays as JSON strings, JSON bodies send real arrays; missing -> []
+const parseJsonList = (value) => {
+  if (value === undefined || value === null || value === "") return [];
+  if (Array.isArray(value)) return value;
+  const parsed = JSON.parse(value);
+  return Array.isArray(parsed) ? parsed : [parsed];
+};
 
 gmailRoutes.get(CONNECT, connectGmail);
 
@@ -72,19 +85,32 @@ gmailRoutes.post(
         userId,
         attachmentIds = [],
         draftId,
+        recipients,
+        onMissing,
+        useContacts,
+        guessFromEmail,
+        saveContacts,
       } = req?.body;
       const files = req?.files || [];
       const result = await sendEmailController(
-        JSON.parse(to),
-        JSON.parse(cc),
-        JSON.parse(bcc),
+        parseJsonList(to),
+        parseJsonList(cc),
+        parseJsonList(bcc),
         subject,
         body,
         gmailAccountId,
         userId,
-        JSON.parse(attachmentIds),
+        parseJsonList(attachmentIds),
         files,
         draftId,
+        [],
+        {
+          recipients: parseRecipientsInput(recipients),
+          onMissing: parseOnMissing(onMissing),
+          useContacts: parseBooleanFlag(useContacts, true),
+          guessFromEmail: parseBooleanFlag(guessFromEmail, false),
+          saveContacts: parseBooleanFlag(saveContacts, true),
+        },
       );
       res.status(200).json(new responseHandler(result));
     } catch (error) {

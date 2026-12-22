@@ -5,6 +5,23 @@ export const routesConstants = {
   FOLLOWUP: "/api/followup",
   AI_REPLY: "/api/ai",
   SCHEDULE: "/api/schedule",
+  PERSONALIZE: "/api/personalize",
+  CONTACTS: "/api/contacts",
+};
+
+export const personalizeRoutesConstants = {
+  PARSE_SHEET: "/parse-sheet",
+  PREVIEW: "/preview",
+  VALIDATE: "/validate",
+};
+
+export const contactRoutesConstants = {
+  GET_CONTACTS: "/",
+  CREATE_CONTACT: "/",
+  BULK_UPSERT: "/bulk",
+  GET_CONTACT: "/:contactId",
+  UPDATE_CONTACT: "/:contactId",
+  DELETE_CONTACT: "/:contactId",
 };
 
 export const scheduleRoutesConstants = {

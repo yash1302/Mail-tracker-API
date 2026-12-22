@@ -22,6 +22,10 @@ import messageModel from "../models/messageModel.js";
 import { v4 as uuidv4 } from "uuid";
 import { getAttachmentsMetaByDraftIdService } from "../services/draft.services.js";
 import utils from "../../common/utils.js";
+import {
+  normalizeEmail,
+  preparePersonalizedSend,
+} from "../services/personalization.services.js";
 const { downloadFileFromUrl } = utils;
 
 export const checkRepliesController = async (userId, gmailAccountId) => {
@@ -267,6 +271,32 @@ export const sendFollowUpController = async (
     const trackingId = uuidv4();
 
     let finalHtml = html;
+
+    // {{placeholders}} in a follow-up are filled with the values used for the
+    // original email (plus saved contact data and built-ins). Throws 422 if a
+    // value is missing, before anything is sent.
+    const [recipientEmail] = email.to || [];
+    if (recipientEmail) {
+      const storedVariables =
+        email.variables instanceof Map
+          ? Object.fromEntries(email.variables)
+          : email.variables || {};
+      const prepared = await preparePersonalizedSend({
+        userId,
+        senderEmail: account.email,
+        subject: "",
+        html: finalHtml,
+        to: [recipientEmail],
+        recipients: [
+          { email: normalizeEmail(recipientEmail), variables: storedVariables },
+        ],
+        onMissing: "reject",
+      });
+      if (prepared.active) {
+        finalHtml = prepared.byEmail.get(normalizeEmail(recipientEmail)).html;
+      }
+    }
+
     finalHtml = sanitizeEmailHtml(finalHtml);
     // finalHtml = linkifyIfNeeded(finalHtml);
     finalHtml = replaceLinksWithTracking(finalHtml, trackingId);
@@ -441,6 +471,8 @@ export const sendFollowUpController = async (
     return {
       success: false,
       message: error.message || "Failed to send follow-up",
+      // e.g. { missingVariables: [{ email, missing: ["company"] }] }
+      ...(error.details !== undefined && { details: error.details }),
     };
   }
 };

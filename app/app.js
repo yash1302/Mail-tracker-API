@@ -8,7 +8,18 @@ import draftRoutes from "./routes/draft.routes.js";
 import followUpRoutes from "./routes/followup.routes.js";
 import aiRouter from "./routes/ai.routes.js";
 import scheduleRoutes from "./routes/scheduledEmail.routes.js";
-const { AUTH, GMAIL, DRAFT, FOLLOWUP, AI_REPLY, SCHEDULE } = routesConstants;
+import personalizeRoutes from "./routes/personalization.routes.js";
+import contactRoutes from "./routes/contact.routes.js";
+const {
+  AUTH,
+  GMAIL,
+  DRAFT,
+  FOLLOWUP,
+  AI_REPLY,
+  SCHEDULE,
+  PERSONALIZE,
+  CONTACTS,
+} = routesConstants;
 
 mongoConnection();
 
@@ -31,6 +42,8 @@ const routes = [
   { path: FOLLOWUP, route: followUpRoutes },
   { path: AI_REPLY, route: aiRouter },
   { path: SCHEDULE, route: scheduleRoutes },
+  { path: PERSONALIZE, route: personalizeRoutes },
+  { path: CONTACTS, route: contactRoutes },
 ];
 
 routes.forEach(({ path, route }) => {
@@ -47,6 +60,8 @@ app.use((error, req, res, next) => {
   return res.status(error.statusCode || 500).json({
     success: false,
     message: error.message || "Something went wrong",
+    // structured info, e.g. which recipients are missing which variables
+    ...(error.details !== undefined && { details: error.details }),
   });
 });
 

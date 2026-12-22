@@ -36,6 +36,23 @@ const scheduledEmailSchema = new mongoose.Schema({
   ],
   draftId: { type: mongoose.Schema.Types.ObjectId, default: null },
 
+  // personalization: values for each recipient, rendered when the email is sent
+  recipients: [
+    {
+      _id: false,
+      email: String,
+      variables: { type: Map, of: String, default: {} },
+    },
+  ],
+  onMissing: {
+    type: String,
+    enum: ["reject", "skip", "blank"],
+    default: "reject",
+  },
+  useContacts: { type: Boolean, default: true },
+  guessFromEmail: { type: Boolean, default: false },
+  saveContacts: { type: Boolean, default: true },
+
   // the time the user asked for
   scheduledAt: { type: Date, required: true },
   // the time the dispatcher will pick it up (equals scheduledAt, moved forward on retry)
@@ -58,6 +75,7 @@ const scheduledEmailSchema = new mongoose.Schema({
     {
       recipient: String,
       success: Boolean,
+      skipped: { type: Boolean, default: false },
       error: String,
     },
   ],
