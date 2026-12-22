@@ -33,6 +33,8 @@ const {
 
 const gmailRoutes = express.Router();
 
+// userId always comes from the JWT (res.locals.id), never from the request.
+
 // multipart sends arrays as JSON strings, JSON bodies send real arrays; missing -> []
 const parseJsonList = (value) => {
   if (value === undefined || value === null || value === "") return [];
@@ -60,8 +62,9 @@ gmailRoutes.delete(
   authenticateJwtToken,
   async (req, res, next) => {
     try {
-      const { gmailAccountId } = req?.body;
-      const result = await deleteGmailAccountController(gmailAccountId);
+      const { id: userId } = res.locals;
+      const { gmailAccountId } = req?.body || {};
+      const result = await deleteGmailAccountController(userId, gmailAccountId);
       res.status(200).json(new responseHandler(result));
     } catch (error) {
       next(error);
@@ -82,7 +85,6 @@ gmailRoutes.post(
         subject,
         body,
         gmailAccountId,
-        userId,
         attachmentIds = [],
         draftId,
         recipients,
@@ -91,6 +93,7 @@ gmailRoutes.post(
         guessFromEmail,
         saveContacts,
       } = req?.body;
+      const { id: userId } = res.locals;
       const files = req?.files || [];
       const result = await sendEmailController(
         parseJsonList(to),
@@ -123,7 +126,8 @@ gmailRoutes.get(CLICK_LINK_TRACKING, trackClickController);
 
 gmailRoutes.get(GET_EMAILS, authenticateJwtToken, async (req, res, next) => {
   try {
-    const { gmailAccountId, userId } = req.query;
+    const { id: userId } = res.locals;
+    const { gmailAccountId } = req.query;
     const emails = await getEmailsController(userId, gmailAccountId);
     res.status(200).json(new responseHandler(emails));
   } catch (error) {
@@ -139,7 +143,8 @@ gmailRoutes.get(
 
 gmailRoutes.get(DASHBOARD_KPI, authenticateJwtToken, async (req, res, next) => {
   try {
-    const { userId, gmailAccountId, filter } = req.query;
+    const { id: userId } = res.locals;
+    const { gmailAccountId, filter } = req.query;
     const kpiData = await getDashboardKPIController(
       userId,
       gmailAccountId,

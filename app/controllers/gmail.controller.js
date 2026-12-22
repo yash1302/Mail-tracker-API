@@ -173,9 +173,10 @@ export const getGmailAccountsController = async (userId) => {
 };
 
 // controller to delete (deactivate) a Gmail account connection
-export const deleteGmailAccountController = async (gmailAccountId) => {
+export const deleteGmailAccountController = async (userId, gmailAccountId) => {
   try {
-    const result = await deleteGmailAccountService(gmailAccountId);
+    const result = await deleteGmailAccountService(userId, gmailAccountId);
+    if (!result) throw createHttpError(404, "Gmail account not found");
     return result;
   } catch (error) {
     console.error(error);
@@ -249,6 +250,7 @@ export const sendEmailController = async (
     let storedAttachments = [];
     if (attachmentIds.length) {
       storedAttachments = await getAttachmentsMetaByDraftIdService(
+        userId,
         draftId,
         attachmentIds,
       );
@@ -558,7 +560,8 @@ export const getEmailsController = async (userId, gmailAccountId) => {
 export const downloadAttachmentController = async (req, res, next) => {
   try {
     const { messageId, filename } = req.params;
-    const { gmailAccountId, userId } = req.query;
+    const { id: userId } = res.locals;
+    const { gmailAccountId } = req.query;
 
     const account = await getGmailAccountByIdService(gmailAccountId, userId);
 

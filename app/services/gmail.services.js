@@ -58,10 +58,10 @@ export const getGmailAccountByEmailAndUserIdService = async (email, userId) => {
 
 // Instead of deleting the Gmail account record, we will mark it as inactive and clear sensitive data.
 // This way we can keep a history of connected accounts without losing data permanently.
-export const deleteGmailAccountService = async (gmailAccountId) => {
+export const deleteGmailAccountService = async (userId, gmailAccountId) => {
   try {
     const result = await GmailAccount.findOneAndUpdate(
-      { _id: gmailAccountId },
+      { _id: gmailAccountId, userId },
       {
         $set: {
           isActive: false,

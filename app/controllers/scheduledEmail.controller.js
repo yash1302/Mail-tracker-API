@@ -168,7 +168,11 @@ export const scheduleEmailController = async (userId, body = {}, files = []) => 
   const attachmentIds = parseList(body.attachmentIds);
   const draftAttachments =
     body.draftId && attachmentIds.length
-      ? await getAttachmentsMetaByDraftIdService(body.draftId, attachmentIds)
+      ? await getAttachmentsMetaByDraftIdService(
+          userId,
+          body.draftId,
+          attachmentIds,
+        )
       : [];
   const uploadedAttachments = await uploadFilesToCloudinary(files);
 

@@ -22,6 +22,7 @@ import messageModel from "../models/messageModel.js";
 import { v4 as uuidv4 } from "uuid";
 import { getAttachmentsMetaByDraftIdService } from "../services/draft.services.js";
 import utils from "../../common/utils.js";
+import { createHttpError } from "../../common/httpError.js";
 import {
   normalizeEmail,
   preparePersonalizedSend,
@@ -189,7 +190,11 @@ export const getFollowUpsController = async (userId, gmailAccountId) => {
   };
 };
 
-export const updateFollowUpStatusController = async (followUpId, action) => {
+export const updateFollowUpStatusController = async (
+  userId,
+  followUpId,
+  action,
+) => {
   let update = {};
 
   if (action === "snooze") {
@@ -213,11 +218,13 @@ export const updateFollowUpStatusController = async (followUpId, action) => {
     update = { status: "Pending", isActive: true };
   }
 
-  return followupModel.findByIdAndUpdate(
-    followUpId,
+  const updated = await followupModel.findOneAndUpdate(
+    { _id: followUpId, userId },
     { $set: update },
     { new: true },
   );
+  if (!updated) throw createHttpError(404, "Follow-up not found");
+  return updated;
 };
 
 export const sendFollowUpController = async (
@@ -237,7 +244,7 @@ export const sendFollowUpController = async (
     const account = await getGmailAccountByIdService(gmailAccountId, userId);
     if (!account) throw new Error("Gmail account not found");
 
-    const email = await messageModel.findById(messageId);
+    const email = await messageModel.findOne({ _id: messageId, userId });
     if (!email) throw new Error("Message not found");
 
     const auth = getOAuthClient(account.refreshToken);
@@ -309,6 +316,7 @@ export const sendFollowUpController = async (
     let storedAttachments = [];
     if (attachmentIds.length) {
       storedAttachments = await getAttachmentsMetaByDraftIdService(
+        userId,
         draftId,
         attachmentIds,
       );
