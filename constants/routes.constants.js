@@ -52,7 +52,6 @@ export const gmailRoutesConstants = {
   CLICK_LINK_TRACKING: "/t/click/:trackingId",
   GET_EMAILS: "/",
   GET_CLICK_STATS: "/t/stats/:trackingId",
-  DOWNLOAD_ATTACHMENT: "/attachment/:messageId/:filename",
   DASHBOARD_KPI: "/dashboard-kpi",
 };
 
@@ -69,7 +68,6 @@ export const followUpRoutesConstants = {
   GET_FOLLOWUPS: "/list",
   UPDATE_FOLLOWUP: "/:followUpId",
   DELETE_FOLLOWUP: "/:followUpId",
-  CHECK_REPLIES: "/check-replies",
   UPDATE_FOLLOWUP_STATUS: "/:followUpId/status",
   SEND_FOLLOWUP: "/send-followup",
 };

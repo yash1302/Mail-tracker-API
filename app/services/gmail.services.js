@@ -240,20 +240,6 @@ export const getClickStatsService = async (trackingId) => {
   }
 };
 
-export const checkRepliesService = async (userId, gmailAccountId) => {
-  try {
-    const emails = await messageModel.find({
-      userId,
-      gmailAccountId,
-      isReplied: false,
-    });
-    return emails;
-  } catch (error) {
-    console.error("Check Replies Service Error:", error);
-    throw error;
-  }
-};
-
 export const updateTrackedEmailService = async (
   threadId,
   userId,

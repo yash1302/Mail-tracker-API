@@ -2,7 +2,6 @@ import express from "express";
 import {
   connectGmail,
   deleteGmailAccountController,
-  downloadAttachmentController,
   getDashboardKPIController,
   getEmailsController,
   getGmailAccountsController,
@@ -27,7 +26,6 @@ const {
   SEND_EMAIL,
   CLICK_LINK_TRACKING,
   GET_EMAILS,
-  DOWNLOAD_ATTACHMENT,
   DASHBOARD_KPI,
 } = gmailRoutesConstants;
 
@@ -134,12 +132,6 @@ gmailRoutes.get(GET_EMAILS, authenticateJwtToken, async (req, res, next) => {
     next(error);
   }
 });
-
-gmailRoutes.get(
-  DOWNLOAD_ATTACHMENT,
-  authenticateJwtToken,
-  downloadAttachmentController,
-);
 
 gmailRoutes.get(DASHBOARD_KPI, authenticateJwtToken, async (req, res, next) => {
   try {

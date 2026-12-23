@@ -1,24 +1,16 @@
-import dotenv from "dotenv";
-dotenv.config();
-
-export const GMAIL_READONLY_SCOPE =
-  "https://www.googleapis.com/auth/gmail.readonly";
 export const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
 export const USERINFO_EMAIL_SCOPE =
   "https://www.googleapis.com/auth/userinfo.email";
 
-// Full mailbox access stays on until GMAIL_MAILBOX_ACCESS=false is set.
-// When it is off, the app only sends mail, and replies come from the Gmail add-on.
-export const hasMailboxAccess = () =>
-  process.env.GMAIL_MAILBOX_ACCESS !== "false";
+// The app only sends mail. Replies are recorded by the Gmail add-on.
+export const CONNECT_SCOPES = [GMAIL_SEND_SCOPE, USERINFO_EMAIL_SCOPE];
 
-export const getConnectScopes = () => [
-  ...(hasMailboxAccess() ? [GMAIL_READONLY_SCOPE] : []),
-  GMAIL_SEND_SCOPE,
-  USERINFO_EMAIL_SCOPE,
-];
+const GMAIL_SCOPE_PREFIX = "https://www.googleapis.com/auth/gmail.";
 
-// Accounts connected before scopes were stored have none, and hold the old access.
+// Accounts connected before scopes were stored have none, and older ones hold
+// mailbox access the app no longer asks for. Both should connect again.
 export const accountNeedsReconnect = (account) =>
-  !hasMailboxAccess() &&
-  (!account.scopes?.length || account.scopes.includes(GMAIL_READONLY_SCOPE));
+  !account.scopes?.length ||
+  account.scopes.some(
+    (scope) => scope.startsWith(GMAIL_SCOPE_PREFIX) && scope !== GMAIL_SEND_SCOPE,
+  );
