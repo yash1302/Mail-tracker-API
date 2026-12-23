@@ -1,7 +1,7 @@
 import { google } from "googleapis";
 import {
   addTrackingPixel,
-  cleanReplyBody,
+  getGmailThreadUrl,
   getOAuthClient,
   linkifyIfNeeded,
   replaceLinksWithTracking,
@@ -17,6 +17,11 @@ import {
   getFollowUpsService,
   updateFollowUpService,
 } from "../services/followup.services.js";
+import {
+  getHeader,
+  recordRepliesService,
+} from "../services/reply.services.js";
+import { hasMailboxAccess } from "../config/gmailAccess.js";
 import followupModel from "../models/followup.model.js";
 import messageModel from "../models/messageModel.js";
 import { v4 as uuidv4 } from "uuid";
@@ -32,6 +37,7 @@ const { downloadFileFromUrl } = utils;
 export const checkRepliesController = async (userId, gmailAccountId) => {
   try {
     const account = await getGmailAccountByIdService(gmailAccountId, userId);
+    if (!account) throw createHttpError(404, "Gmail account not found");
 
     const emails = await checkRepliesService(userId, gmailAccountId);
 
@@ -60,100 +66,13 @@ export const checkRepliesController = async (userId, gmailAccountId) => {
           id: email.threadId,
         });
 
-        const messages = thread.data.messages || [];
-
-        const replyMessages = messages.filter((msg) => {
-          const fromHeader = msg.payload.headers.find((h) => h.name === "From");
-
-          if (!fromHeader) return false;
-
-          return !fromHeader.value.includes(account.email);
+        const replies = await recordRepliesService({
+          account,
+          threadId: email.threadId,
+          messages: thread.data.messages || [],
         });
 
-        if (!replyMessages.length) continue;
-
-        for (const reply of replyMessages) {
-          const gmailMessageId = reply.id;
-
-          const exists = await messageModel.findOne({
-            gmailMessageId,
-          });
-
-          if (exists) continue;
-
-          const headers = reply.payload.headers;
-
-          const from = headers.find((h) => h.name === "From")?.value;
-          const subject = headers.find((h) => h.name === "Subject")?.value;
-
-          const to = headers.filter((h) => h.name === "To").map((h) => h.value);
-
-          let htmlBody = "";
-
-          if (reply.payload.parts) {
-            function findHtmlPart(part) {
-              if (!part) return null;
-
-              if (part.mimeType === "text/html") {
-                return part;
-              }
-
-              if (part.parts) {
-                for (const child of part.parts) {
-                  const result = findHtmlPart(child);
-                  if (result) return result;
-                }
-              }
-
-              return null;
-            }
-
-            const htmlPart = findHtmlPart(reply.payload);
-
-            if (htmlPart?.body?.data) {
-              const decodeBase64Url = (data) =>
-                Buffer.from(
-                  data.replace(/-/g, "+").replace(/_/g, "/"),
-                  "base64",
-                ).toString("utf8");
-
-              htmlBody = decodeBase64Url(htmlPart.body.data);
-            }
-          } else if (reply.payload.body?.data) {
-            const decodeBase64Url = (data) =>
-              Buffer.from(
-                data.replace(/-/g, "+").replace(/_/g, "/"),
-                "base64",
-              ).toString("utf8");
-
-            htmlBody = decodeBase64Url(htmlPart.body.data);
-          }
-
-          const cleanedBody = cleanReplyBody(htmlBody);
-
-          await messageModel.create({
-            userId,
-            gmailAccountId,
-            threadId: email.threadId,
-            gmailMessageId,
-            type: "reply",
-            direction: "incoming",
-            from,
-            to,
-            subject,
-
-            htmlBody: cleanedBody,
-            textBody: stripHtml(cleanedBody),
-            bodyPreview: stripHtml(cleanedBody).slice(0, 200),
-
-            isReplied: true,
-            receivedAt: new Date(parseInt(reply.internalDate)),
-          });
-        }
-
-        await updateTrackedEmailService(email.threadId);
-
-        await updateFollowUpService(email.threadId, userId);
+        if (!replies) continue;
 
         results.push({
           threadId: email.threadId,
@@ -181,7 +100,12 @@ export const checkRepliesController = async (userId, gmailAccountId) => {
 };
 
 export const getFollowUpsController = async (userId, gmailAccountId) => {
-  const data = await getFollowUpsService(userId, gmailAccountId);
+  const account = await getGmailAccountByIdService(gmailAccountId, userId);
+  const followUps = await getFollowUpsService(userId, gmailAccountId);
+  const data = followUps.map((followUp) => ({
+    ...followUp,
+    gmailUrl: getGmailThreadUrl(account?.email, followUp.threadId),
+  }));
 
   return {
     success: true,
@@ -195,6 +119,17 @@ export const updateFollowUpStatusController = async (
   followUpId,
   action,
 ) => {
+  // The user says the person replied, for a reply the add-on did not see.
+  if (action === "replied") {
+    const followUp = await followupModel.findOne({ _id: followUpId, userId });
+    if (!followUp) throw createHttpError(404, "Follow-up not found");
+
+    const { threadId, gmailAccountId } = followUp;
+    await updateTrackedEmailService(threadId, userId, gmailAccountId);
+    await updateFollowUpService(threadId, userId, gmailAccountId);
+    return followupModel.findById(followUp._id);
+  }
+
   let update = {};
 
   if (action === "snooze") {
@@ -244,7 +179,11 @@ export const sendFollowUpController = async (
     const account = await getGmailAccountByIdService(gmailAccountId, userId);
     if (!account) throw new Error("Gmail account not found");
 
-    const email = await messageModel.findOne({ _id: messageId, userId });
+    const email = await messageModel.findOne({
+      _id: messageId,
+      userId,
+      gmailAccountId,
+    });
     if (!email) throw new Error("Message not found");
 
     const auth = getOAuthClient(account.refreshToken);
@@ -256,24 +195,35 @@ export const sendFollowUpController = async (
 
     const hasReply = await messageModel.exists({
       threadId: email.threadId,
-      type: "reply",
-      direction: "incoming",
+      userId,
+      gmailAccountId,
+      $or: [{ type: "reply", direction: "incoming" }, { isReplied: true }],
     });
 
     // 🔥 DECIDE TYPE
     const finalType = hasReply ? "reply" : "followup";
 
-    const thread = await gmail.users.threads.get({
-      userId: "me",
-      id: email.threadId,
-    });
-
-    const messages = thread.data.messages || [];
-    const lastMessage = messages[messages.length - 1];
-
-    const gmailMessageId = lastMessage?.payload?.headers?.find(
-      (h) => h.name === "Message-Id",
-    )?.value;
+    // The last email's Message-ID keeps this one in the recipient's thread.
+    let gmailMessageId;
+    if (hasMailboxAccess()) {
+      const thread = await gmail.users.threads.get({
+        userId: "me",
+        id: email.threadId,
+      });
+      gmailMessageId = getHeader(thread.data.messages?.at(-1), "Message-ID");
+    } else {
+      // Without mailbox access, use the newest one the add-on has seen.
+      const known = await messageModel
+        .find({
+          threadId: email.threadId,
+          userId,
+          gmailAccountId,
+          rfcMessageId: { $ne: null },
+        })
+        .lean();
+      const time = (m) => new Date(m.sentAt || m.receivedAt).getTime();
+      gmailMessageId = known.sort((a, b) => time(b) - time(a))[0]?.rfcMessageId;
+    }
 
     const trackingId = uuidv4();
 
@@ -454,7 +404,7 @@ export const sendFollowUpController = async (
     });
     if (finalType === "followup") {
       await followupModel.findOneAndUpdate(
-        { threadId: email.threadId, userId },
+        { threadId: email.threadId, userId, gmailAccountId },
         {
           $inc: { followUpCount: 1 },
           $set: {

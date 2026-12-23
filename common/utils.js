@@ -175,6 +175,28 @@ export const linkifyIfNeeded = (html) => {
   });
 };
 
+// Replies come from outside, so remove scripts and event handlers before storing them.
+export const sanitizeReplyHtml = (html) =>
+  sanitizeHtml(html, {
+    allowedAttributes: { a: ["href", "target", "rel"] },
+    allowedSchemes: ["http", "https", "mailto"],
+  });
+
+export const escapeHtml = (text = "") =>
+  text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+export const textToHtml = (text) =>
+  escapeHtml(text).replace(/\r?\n/g, "<br />");
+
+export const getGmailThreadUrl = (email, threadId) =>
+  email && threadId
+    ? `https://mail.google.com/mail/?authuser=${encodeURIComponent(email)}#all/${threadId}`
+    : null;
+
 const getResourceType = (mimeType) => {
   if (mimeType.startsWith("image/")) return "image";
   if (mimeType.startsWith("video/")) return "video";

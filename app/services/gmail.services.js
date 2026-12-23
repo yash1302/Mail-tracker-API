@@ -3,6 +3,8 @@ import threadModel from "../models/threadModel.js";
 import MessageModel from "../models/messageModel.js";
 import messageModel from "../models/messageModel.js";
 
+const IGNORE_CASE = { locale: "en", strength: 2 };
+
 export const insertGmailAccountService = async ({
   userId,
   email,
@@ -10,6 +12,7 @@ export const insertGmailAccountService = async ({
   refreshToken,
   tokenExpiry,
   isPrimary,
+  scopes,
 }) => {
   try {
     const updatedAccount = await GmailAccount.findOneAndUpdate(
@@ -19,6 +22,7 @@ export const insertGmailAccountService = async ({
           accessToken,
           refreshToken,
           tokenExpiry,
+          scopes,
           ...(isPrimary !== undefined && { isPrimary }),
           isActive: true,
         },
@@ -48,7 +52,10 @@ export const getGmailAccountsService = async (userId) => {
 
 export const getGmailAccountByEmailAndUserIdService = async (email, userId) => {
   try {
-    const gmailAccount = await GmailAccount.findOne({ email, userId });
+    const gmailAccount = await GmailAccount.findOne({
+      email,
+      userId,
+    }).collation(IGNORE_CASE);
     return gmailAccount;
   } catch (error) {
     console.error(error);
@@ -89,6 +96,16 @@ export const getGmailAccountByIdService = async (gmailAccountId, userId) => {
     userId,
   });
 };
+
+// One Gmail address can be connected to more than one login.
+export const getActiveGmailAccountsByEmailService = async (email) =>
+  GmailAccount.find({ email, isActive: true }).collation(IGNORE_CASE);
+
+export const markAddonSeenService = async (accountIds) =>
+  GmailAccount.updateMany(
+    { _id: { $in: accountIds } },
+    { $set: { addonLastSeenAt: new Date() } },
+  );
 
 export const createTrackedEmailService = async (data) => {
   try {
@@ -153,6 +170,9 @@ export const getTrackedEmailsService = async ({ userId, gmailAccountId }) => {
         threadMap[msg.threadId].isReplied = true;
         threadMap[msg.threadId].repliesCount += 1;
       }
+
+      // replied, including threads the user marked by hand
+      if (msg.isReplied) threadMap[msg.threadId].isReplied = true;
 
       // clicks
       threadMap[msg.threadId].totalClicks += Number(msg.clicksCount || 0);
@@ -234,10 +254,14 @@ export const checkRepliesService = async (userId, gmailAccountId) => {
   }
 };
 
-export const updateTrackedEmailService = async (threadId) => {
+export const updateTrackedEmailService = async (
+  threadId,
+  userId,
+  gmailAccountId,
+) => {
   try {
     return await messageModel.updateMany(
-      { threadId, type: "initial" },
+      { threadId, userId, gmailAccountId, type: "initial" },
       { isReplied: true },
     );
   } catch (error) {

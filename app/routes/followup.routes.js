@@ -8,6 +8,7 @@ import {
   updateFollowUpStatusController,
 } from "../controllers/followup.controller.js";
 import { authenticateJwtToken } from "../../middleware/authentication.middleware.js";
+import { hasMailboxAccess } from "../config/gmailAccess.js";
 import upload from "../middleware/multer.js";
 const { CHECK_REPLIES, GET_FOLLOWUPS, UPDATE_FOLLOWUP_STATUS, SEND_FOLLOWUP } =
   followUpRoutesConstants;
@@ -21,6 +22,11 @@ followUpRoutes.post(
   authenticateJwtToken,
   async (req, res, next) => {
     try {
+      if (!hasMailboxAccess()) {
+        return res
+          .status(410)
+          .json({ message: "Replies are now recorded by the Gmail add-on" });
+      }
       const { id: userId } = res.locals;
       const { gmailAccountId } = req?.body || {};
       const result = await checkRepliesController(userId, gmailAccountId);

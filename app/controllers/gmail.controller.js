@@ -1,5 +1,12 @@
 import { google } from "googleapis";
+import jsonwebtoken from "jsonwebtoken";
 import { createOAuth2Client } from "../config/google.js";
+import {
+  accountNeedsReconnect,
+  getConnectScopes,
+  GMAIL_SEND_SCOPE,
+  hasMailboxAccess,
+} from "../config/gmailAccess.js";
 import dayjs from "dayjs";
 import {
   createMessageService,
@@ -21,6 +28,7 @@ import {
 import utils, {
   addTrackingPixel,
   encodeHeaderValue,
+  getGmailThreadUrl,
   getOAuthClient,
   linkifyIfNeeded,
   replaceLinksWithTracking,
@@ -41,28 +49,32 @@ const { GMAILACCOUNTNOTFOUND } = gmailMessages;
 
 const { verifyToken, downloadFileFromUrl } = utils;
 
+const OAUTH_STATE_PURPOSE = "gmail-connect";
+
 // this controller is used to connect user's Gmail account via OAuth and store the credentials in DB
 export const connectGmail = async (req, res) => {
   try {
     const token = req.query.token;
 
     const decoded = await verifyToken(token, process.env.JWT_SECRET);
-    const userId = decoded.data.id;
+    if (!decoded.success || !decoded.data.id) throw new Error("Invalid token");
+
+    // Signed, so nobody can connect a Gmail account to someone else's login.
+    const state = jsonwebtoken.sign(
+      { purpose: OAUTH_STATE_PURPOSE, userId: decoded.data.id },
+      process.env.JWT_SECRET,
+      { expiresIn: "15m" },
+    );
     const oauth2Client = createOAuth2Client(
       process.env.REDIRECT_URI,
     );
     const url = oauth2Client.generateAuthUrl({
       access_type: "offline",
-      scope: [
-        "https://www.googleapis.com/auth/gmail.readonly",
-        "https://www.googleapis.com/auth/gmail.send",
-        "https://www.googleapis.com/auth/userinfo.email",
-      ],
-      prompt: "consent",
-      state: userId,
+      scope: getConnectScopes(),
+      prompt: "select_account consent",
+      state,
     });
 
-    console.log("Redirecting to Google OAuth URL:", url);
     res.redirect(url);
   } catch (error) {
     res.status(401).json({ message: "Invalid token" });
@@ -72,60 +84,37 @@ export const connectGmail = async (req, res) => {
 // this controller handles the OAuth callback, exchanges code for tokens, fetches user email and stores everything in DB
 export const oauthCallback = async (req, res) => {
   try {
-    console.log("========== GMAIL OAUTH CALLBACK ==========");
+    const state = jsonwebtoken.verify(req.query.state, process.env.JWT_SECRET);
+    if (state.purpose !== OAUTH_STATE_PURPOSE) throw new Error("Invalid state");
+    const userId = state.userId;
 
-    const code = req.query.code;
-    const userId = req.query.state;
-
-    console.log("1. code exists:", !!code);
-    console.log("2. userId:", userId);
-
-    const oauth2Client = createOAuth2Client(
-      process.env.REDIRECT_URI,
-    );
-
-    const { tokens } = await oauth2Client.getToken(code);
-
-    console.log("3. Google token received");
-    console.log("accessToken exists:", !!tokens.access_token);
-    console.log("refreshToken exists:", !!tokens.refresh_token);
-    console.log("expiry:", tokens.expiry_date);
-
+    const oauth2Client = createOAuth2Client(process.env.REDIRECT_URI);
+    const { tokens } = await oauth2Client.getToken(req.query.code);
+    const scopes = (tokens.scope || "").split(" ").filter(Boolean);
+    if (!scopes.includes(GMAIL_SEND_SCOPE)) {
+      return res
+        .status(400)
+        .send("MailTracker needs permission to send email. Please try again.");
+    }
     oauth2Client.setCredentials(tokens);
 
-    const gmail = google.gmail({
-      version: "v1",
-      auth: oauth2Client,
-    });
-
-    console.log("4. Gmail client created");
-
-    const profile = await gmail.users.getProfile({
-      userId: "me",
-    });
-
-    console.log("5. Gmail profile received");
-
-    const email = profile.data.emailAddress;
-
-    console.log("6. Gmail email:", email);
+    const { data: profile } = await google
+      .oauth2({ version: "v2", auth: oauth2Client })
+      .userinfo.get();
 
     const existing = await getGmailAccountByEmailAndUserIdService(
-      email,
+      profile.email,
       userId,
     );
 
-    console.log("7. Existing account:", existing);
-
-    const result = await insertGmailAccountService({
+    await insertGmailAccountService({
       userId,
-      email,
+      email: existing?.email || profile.email,
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token || existing?.refreshToken,
       tokenExpiry: tokens.expiry_date,
+      scopes,
     });
-
-    console.log("8. INSERT RESULT:", result);
 
     res.redirect(`${process.env.FRONTEND_URL}/dashboard/`);
   } catch (err) {
@@ -141,29 +130,25 @@ export const oauthCallback = async (req, res) => {
 // controller to fetch all connected Gmail accounts for a user
 export const getGmailAccountsController = async (userId) => {
   try {
-    console.log("GET GMAIL ACCOUNTS");
-    console.log("userId:", userId);
-    console.log("userId type:", typeof userId);
-
     const user = await getUserByIdService(userId);
-
-    console.log("user found:", !!user);
     const gmailAccounts = await getGmailAccountsService(userId);
-
-    console.log("gmail accounts:", gmailAccounts);
-    console.log("gmail account count:", gmailAccounts.length);
     const result = gmailAccounts.map((account) => ({
       _id: account._id,
       userId: account.userId,
       email: account.email,
       __v: account.__v,
-      accessToken: account.accessToken,
       createdAt: account.createdAt,
       isPrimary: false,
-
-      tokenExpiry: account.tokenExpiry,
       isActive: account.isActive,
-      user: user,
+      needsReconnect: accountNeedsReconnect(account),
+      addonLastSeenAt: account.addonLastSeenAt || null,
+      user: user && {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        provider: user.provider,
+        createdAt: user.createdAt,
+      },
     }));
     return result;
   } catch (error) {
@@ -517,6 +502,11 @@ export const getEmailsController = async (userId, gmailAccountId) => {
       userId,
       gmailAccountId,
     });
+    const [account, followUps] = await Promise.all([
+      getGmailAccountByIdService(gmailAccountId, userId),
+      followupModel.find({ userId, gmailAccountId }, "threadId").lean(),
+    ]);
+    const followUpIds = new Map(followUps.map((f) => [f.threadId, f._id]));
 
     return threads.map((thread) => ({
       threadId: thread.threadId,
@@ -526,6 +516,7 @@ export const getEmailsController = async (userId, gmailAccountId) => {
       totalClicks: thread.totalClicks,
       isReplied: thread.isReplied,
       repliesCount: thread.repliesCount,
+      followUpId: followUpIds.get(thread.threadId) || null,
 
       messages: thread.messages.map((email) => ({
         id: email._id,
@@ -543,6 +534,7 @@ export const getEmailsController = async (userId, gmailAccountId) => {
         status: email.status || "sent",
         attachmentsMeta: email.attachmentsMeta || [],
         messageId: email.gmailMessageId,
+        gmailUrl: getGmailThreadUrl(account?.email, email.threadId),
         clicksCount: email.clicksCount || 0,
         opensCount: email.opensCount || 0,
         isReplied: email.isReplied || false,
@@ -559,6 +551,12 @@ export const getEmailsController = async (userId, gmailAccountId) => {
 // and sends it as a response with appropriate headers for downloading.
 export const downloadAttachmentController = async (req, res, next) => {
   try {
+    if (!hasMailboxAccess()) {
+      return res
+        .status(410)
+        .json({ message: "Open this attachment in Gmail instead" });
+    }
+
     const { messageId, filename } = req.params;
     const { id: userId } = res.locals;
     const { gmailAccountId } = req.query;
@@ -678,10 +676,12 @@ export const getDashboardKPIController = async (
 
     const sevenDaysAgo = dayjs().subtract(7, "day").toDate();
 
-    // 🔥 replied threads
+    // 🔥 sent threads that got a reply. Incoming messages have no sentAt,
+    // so the date filter only works on the sent message.
     const repliedThreads = await messageModel.distinct("threadId", {
       ...baseFilter,
-      direction: "incoming",
+      type: "initial",
+      isReplied: true,
     });
 
     const [

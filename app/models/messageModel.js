@@ -5,6 +5,7 @@ const messageSchema = new mongoose.Schema({
   gmailAccountId: { type: mongoose.Schema.Types.ObjectId, index: true },
   threadId: { type: String, index: true },
   gmailMessageId: String,
+  rfcMessageId: String, // the Message-ID email header
   type: {
     type: String,
     enum: ["initial", "followup", "reply"],
@@ -49,5 +50,10 @@ const messageSchema = new mongoose.Schema({
 
 messageSchema.index({ threadId: 1, sentAt: 1 });
 messageSchema.index({ trackingId: 1 });
+// Stops the same reply from being saved twice.
+messageSchema.index(
+  { userId: 1, gmailAccountId: 1, gmailMessageId: 1 },
+  { unique: true, partialFilterExpression: { direction: "incoming" } },
+);
 
 export default mongoose.model("Message", messageSchema);

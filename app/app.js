@@ -10,6 +10,7 @@ import aiRouter from "./routes/ai.routes.js";
 import scheduleRoutes from "./routes/scheduledEmail.routes.js";
 import personalizeRoutes from "./routes/personalization.routes.js";
 import contactRoutes from "./routes/contact.routes.js";
+import addonRoutes from "./routes/addon.routes.js";
 const {
   AUTH,
   GMAIL,
@@ -19,6 +20,7 @@ const {
   SCHEDULE,
   PERSONALIZE,
   CONTACTS,
+  ADDON,
 } = routesConstants;
 
 mongoConnection();
@@ -44,6 +46,7 @@ const routes = [
   { path: SCHEDULE, route: scheduleRoutes },
   { path: PERSONALIZE, route: personalizeRoutes },
   { path: CONTACTS, route: contactRoutes },
+  { path: ADDON, route: addonRoutes },
 ];
 
 routes.forEach(({ path, route }) => {
