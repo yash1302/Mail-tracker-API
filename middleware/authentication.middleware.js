@@ -26,7 +26,7 @@ export const authenticateJwtToken = async (req, res, next) => {
   } else {
     try {
       const result = await verifyToken(token);
-      if (!result.success) {
+      if (!result.success || !result.data.id) {
         return res
           .status(JWTINVALID.statusCode)
           .json(new responseHandler(null, JWTINVALID));

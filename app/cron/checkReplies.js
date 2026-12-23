@@ -5,6 +5,7 @@ import cron from "node-cron";
 import mongoose from "mongoose";
 
 import { checkRepliesController } from "../controllers/followup.controller.js";
+import { hasMailboxAccess } from "../config/gmailAccess.js";
 import GmailAccount from "../models/gmailAccountsModels.js";
 
 // =========================
@@ -100,4 +101,5 @@ const startCronJob = async () => {
   await runReplyChecker();
 };
 
-startCronJob();
+// Without mailbox access, replies come from the Gmail add-on instead.
+if (hasMailboxAccess()) startCronJob();

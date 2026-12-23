@@ -7,6 +7,7 @@ export const routesConstants = {
   SCHEDULE: "/api/schedule",
   PERSONALIZE: "/api/personalize",
   CONTACTS: "/api/contacts",
+  ADDON: "/api/addon",
 };
 
 export const personalizeRoutesConstants = {
@@ -71,6 +72,10 @@ export const followUpRoutesConstants = {
   CHECK_REPLIES: "/check-replies",
   UPDATE_FOLLOWUP_STATUS: "/:followUpId/status",
   SEND_FOLLOWUP: "/send-followup",
+};
+
+export const addonRoutesConstants = {
+  GMAIL_MESSAGE: "/gmail/message",
 };
 
 export const aiRoutesConstants = {

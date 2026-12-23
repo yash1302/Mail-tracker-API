@@ -8,12 +8,13 @@ import {
   updateDraftService,
 } from "../services/draft.services.js";
 import utils from "../../common/utils.js";
+import { createHttpError } from "../../common/httpError.js";
 
 const { uploadFilesToCloudinary } = utils;
 
 const { DRAFTDELETED } = draftMessages;
 
-export const createDraftController = async (files, body) => {
+export const createDraftController = async (userId, files, body) => {
   try {
     const attachmentsMeta = await uploadFilesToCloudinary(files);
 
@@ -21,7 +22,7 @@ export const createDraftController = async (files, body) => {
     const text = stripHtml(html);
 
     const result = await createDraftService({
-      userId: body.userId,
+      userId,
       gmailAccountId: body.gmailAccountId,
       subject: body.subject,
       htmlBody: html,
@@ -65,12 +66,12 @@ export const getAllDraftsController = async (userId, gmailAccountId) => {
   }
 };
 
-export const updateDraftController = async (id, body, files) => {
+export const updateDraftController = async (userId, id, body, files) => {
   try {
-    const existingDraft = await findDraftByIdService(id);
+    const existingDraft = await findDraftByIdService(userId, id);
 
     if (!existingDraft) {
-      throw new Error("Draft not found");
+      throw createHttpError(404, "Draft not found");
     }
 
     let existingIds = [];
@@ -96,7 +97,7 @@ export const updateDraftController = async (id, body, files) => {
     const html = body.body ?? existingDraft.htmlBody;
     const text = stripHtml(html);
 
-    const updatedDraft = await updateDraftService(id, {
+    const updatedDraft = await updateDraftService(userId, id, {
       draftTitle: body.title ?? existingDraft.draftTitle,
       subject: body.subject ?? existingDraft.subject,
       htmlBody: html,
@@ -113,15 +114,15 @@ export const updateDraftController = async (id, body, files) => {
   }
 };
 
-export const deleteDraftController = async (id) => {
+export const deleteDraftController = async (userId, id) => {
   try {
-    const existingDraft = await findDraftByIdService(id);
+    const existingDraft = await findDraftByIdService(userId, id);
 
     if (!existingDraft) {
-      throw new Error("Draft not found");
+      throw createHttpError(404, "Draft not found");
     }
 
-    await deleteDraftService(id);
+    await deleteDraftService(userId, id);
     return { message: DRAFTDELETED };
   } catch (error) {
     console.error("Delete Draft Error:", error);

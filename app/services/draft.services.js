@@ -45,10 +45,10 @@ export const getAllDraftsService = async (userId, gmailAccountId) => {
   }
 };
 
-export const updateDraftService = async (draftId, updateData) => {
+export const updateDraftService = async (userId, draftId, updateData) => {
   try {
-    return await DraftModel.findByIdAndUpdate(
-      draftId,
+    return await DraftModel.findOneAndUpdate(
+      { _id: draftId, userId },
       {
         ...updateData,
         updatedAt: new Date(),
@@ -59,18 +59,18 @@ export const updateDraftService = async (draftId, updateData) => {
     throw error;
   }
 };
-export const findDraftByIdService = async (draftId) => {
+export const findDraftByIdService = async (userId, draftId) => {
   try {
-    const draft = await DraftModel.findById(draftId);
+    const draft = await DraftModel.findOne({ _id: draftId, userId });
     return draft;
   } catch (error) {
     throw error;
   }
 };
 
-export const deleteDraftService = async (draftId) => {
+export const deleteDraftService = async (userId, draftId) => {
   try {
-    await DraftModel.findByIdAndDelete(draftId);
+    await DraftModel.findOneAndDelete({ _id: draftId, userId });
     return { message: "Draft deleted successfully" };
   } catch (error) {
     throw error;
@@ -78,15 +78,16 @@ export const deleteDraftService = async (draftId) => {
 };
 
 // This service is used to fetch metadata for specific attachments within a draft.
-// It takes the draft ID and an array of attachment IDs, and returns the metadata for those attachments if they exist in the draft.
+// It takes the owner's user ID, the draft ID and an array of attachment IDs, and returns the metadata for those attachments if they exist in the draft.
 // This is useful for operations that need to access or manage attachments associated with a draft email.
 export const getAttachmentsMetaByDraftIdService = async (
+  userId,
   draftId,
   attachmentIds,
 ) => {
   try {
     const draft = await DraftModel.findOne(
-      { _id: draftId },
+      { _id: draftId, userId },
       {
         attachmentsMeta: {
           $elemMatch: { _id: { $in: attachmentIds } },

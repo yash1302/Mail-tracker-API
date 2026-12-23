@@ -20,10 +20,14 @@ export const createFollowUpService = async ({
   });
 };
 
-export const updateFollowUpService = async (threadId, userId) => {
+export const updateFollowUpService = async (
+  threadId,
+  userId,
+  gmailAccountId,
+) => {
   try {
     return await followupModel.updateMany(
-      { threadId, userId },
+      { threadId, userId, gmailAccountId },
       {
         status: "Completed",
         isActive: false,

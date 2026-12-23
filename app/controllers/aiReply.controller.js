@@ -7,6 +7,7 @@ import {
 import Message from "../models/messageModel.js";
 
 export const generateAIReply = async (
+  userId,
   threadId,
   tone = "professional",
   type = "followup",
@@ -18,6 +19,7 @@ export const generateAIReply = async (
 
     // Get all thread messages
     const messages = await Message.find({
+      userId,
       threadId,
     })
       .sort({
