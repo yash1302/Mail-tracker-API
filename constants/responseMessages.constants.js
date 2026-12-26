@@ -13,9 +13,7 @@ export const errorMessages = {
   jwtInvalid: "jwt token is invalid",
   internalErrorMessage: "Internal server error",
   resourceNotAvailable: (resource) => `${resource} is not available.`,
-  userAlreadyExists: "User already exists.",
   userNotFound: "User not found.",
-  invalidCredentials: "Invalid email or password.",
 };
 
 export const successMessages = {

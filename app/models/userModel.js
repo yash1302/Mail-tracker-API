@@ -4,12 +4,10 @@ const userSchema = new mongoose.Schema({
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true },
 
-  password: { type: String, default: null }, // ✅ not required
-
   provider: {
     type: String,
-    enum: ["local", "google"],
-    default: "local",
+    enum: ["local", "google"], // "local": an old password account
+    default: "google",
   },
 
   googleId: { type: String, default: null }, // optional

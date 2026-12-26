@@ -34,10 +34,6 @@ export const scheduleRoutesConstants = {
 };
 
 export const authRoutesConstants = {
-  SIGNUP: "/signup",
-  LOGIN: "/login",
-  SEND_OTP: "/send-otp",
-  VERIFY_OTP: "/verify-otp",
   SIGNUP_GOOGLE: "/googleSignin",
   OAUTH_CALLBACK: "/oauth/callback",
   REFRESH_TOKEN: "/refresh",

@@ -4,64 +4,76 @@ import {
   buildAIReplyPrompt,
   generateGeminiReply,
 } from "../../common/utils.js";
+import { createHttpError } from "../../common/httpError.js";
+import { LIMITS, optionalString, requireString } from "../../common/validate.js";
 import Message from "../models/messageModel.js";
+import { getUserByIdService } from "../services/user.services.js";
+
+const readAiAnswer = (text = "") => {
+  const answer = JSON.parse(text.replace(/```(?:json)?/g, "").trim());
+  if (typeof answer?.body !== "string") throw new Error("The answer has no body");
+  return answer;
+};
 
 export const generateAIReply = async (
   userId,
-  threadId,
-  tone = "professional",
+  rawThreadId,
+  rawTone,
   type = "followup",
 ) => {
-  try {
-    if (!threadId) {
-      throw new Error("Thread ID is required");
-    }
+  const threadId = requireString(rawThreadId, "threadId", LIMITS.name);
+  const tone = optionalString(rawTone, "tone", LIMITS.name) || "professional";
 
-    // Get all thread messages
-    const messages = await Message.find({
-      userId,
-      threadId,
+  // Get all thread messages
+  const messages = await Message.find({
+    userId,
+    threadId,
+  })
+    .sort({
+      createdAt: 1,
     })
-      .sort({
-        createdAt: 1,
-      })
-      .lean();
+    .lean();
 
-    const existingSubject =
-      messages.find((m) => m.subject)?.subject?.trim() || "";
+  const existingSubject =
+    messages.find((m) => m.subject)?.subject?.trim() || "";
 
-    let finalSubject = "";
+  let finalSubject = "";
 
-    if (existingSubject) {
-      finalSubject = existingSubject.startsWith("Re:")
-        ? existingSubject
-        : `Re: ${existingSubject}`;
-    }
+  if (existingSubject) {
+    finalSubject = existingSubject.startsWith("Re:")
+      ? existingSubject
+      : `Re: ${existingSubject}`;
+  }
 
-    if (!messages.length) {
-      throw new Error("No messages found for the given thread ID");
-    }
+  if (!messages.length) {
+    throw createHttpError(404, "No messages found for this thread");
+  }
 
-    // Clean bodies
-    const cleanedMessages = messages.map((msg) => ({
-      ...msg,
+  // Clean bodies
+  const cleanedMessages = messages.map((msg) => ({
+    ...msg,
 
-      cleanBody: cleanAiEmailBody(
-        msg.textBody || msg.htmlBody || msg.bodyPreview || "",
-      ),
-    }));
+    cleanBody: cleanAiEmailBody(
+      msg.textBody || msg.htmlBody || msg.bodyPreview || "",
+    ),
+  }));
 
-    // Format conversation
-    const conversation = formatConversationForAI(cleanedMessages);
+  // Format conversation
+  const conversation = formatConversationForAI(cleanedMessages);
 
-    // Build prompt
-    const prompt = buildAIReplyPrompt({
-      tone,
-      conversation,
-      type,
-      subject: finalSubject,
-    });
+  const user = await getUserByIdService(userId);
 
+  // Build prompt
+  const prompt = buildAIReplyPrompt({
+    tone,
+    conversation,
+    type,
+    subject: finalSubject,
+    senderName: user?.name,
+  });
+
+  let parsed;
+  try {
     const aiResponse = await generateGeminiReply({
       prompt,
       systemInstruction: `
@@ -79,29 +91,19 @@ You must:
 - Maintain continuity across replies/followups
 `,
     });
-
-    const cleaned = aiResponse
-      .replace(/```json/g, "")
-      .replace(/```/g, "")
-      .trim();
-
-    const parsed = JSON.parse(cleaned);
-
-    return {
-      success: true,
-      data: {
-        threadId,
-        tone,
-        subject: parsed.subject || finalSubject,
-        reply: parsed.body,
-      },
-    };
+    parsed = readAiAnswer(aiResponse);
   } catch (error) {
-    console.error("Generate AI Reply Error:", error);
-
-    return {
-      success: false,
-      message: "Failed to generate AI reply",
-    };
+    console.error("Generate AI Reply Error:", error.message);
+    throw createHttpError(502, "Failed to generate AI reply");
   }
+
+  return {
+    success: true,
+    data: {
+      threadId,
+      tone,
+      subject: parsed.subject || finalSubject,
+      reply: parsed.body,
+    },
+  };
 };

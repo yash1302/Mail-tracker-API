@@ -2,6 +2,8 @@ import GmailAccount from "../models/gmailAccountsModels.js";
 import threadModel from "../models/threadModel.js";
 import MessageModel from "../models/messageModel.js";
 import messageModel from "../models/messageModel.js";
+import { createHttpError } from "../../common/httpError.js";
+import { requireId } from "../../common/validate.js";
 
 const IGNORE_CASE = { locale: "en", strength: 2 };
 
@@ -97,6 +99,17 @@ export const getGmailAccountByIdService = async (gmailAccountId, userId) => {
   });
 };
 
+// For anything that sends or creates: the account must exist, belong to the
+// user and still be connected.
+export const requireActiveGmailAccount = async (gmailAccountId, userId) => {
+  const id = requireId(gmailAccountId, "gmailAccountId");
+  const account = await getGmailAccountByIdService(id, userId);
+  if (!account?.isActive) {
+    throw createHttpError(404, "Gmail account not found or disconnected");
+  }
+  return account;
+};
+
 // One Gmail address can be connected to more than one login.
 export const getActiveGmailAccountsByEmailService = async (email) =>
   GmailAccount.find({ email, isActive: true }).collation(IGNORE_CASE);
@@ -145,7 +158,7 @@ export const getTrackedEmailsService = async ({ userId, gmailAccountId }) => {
       }
 
       // 🔥 normalize email (important)
-      const normalizeEmail = (email) => email?.match(/<(.+)>/)?.[1] || email;
+      const normalizeEmail = (email) => email?.match(/<([^<>]+)>/)?.[1] || email;
 
       msg.to?.forEach((p) =>
         threadMap[msg.threadId].participants.add(normalizeEmail(p)),
@@ -217,6 +230,19 @@ export const incrementClickCountService = async (trackingId) => {
     console.error(error);
     throw error;
   }
+};
+
+export const incrementOpenCountService = async (trackingId) =>
+  messageModel.updateOne(
+    { trackingId },
+    { $inc: { opensCount: 1 }, $set: { lastOpenedAt: new Date() } },
+  );
+
+// Is this URL one of the tracked links in the email with this tracking id?
+export const findTrackedLinkService = async (trackingId, url) => {
+  const message = await messageModel.findOne({ trackingId }, "htmlBody").lean();
+  const link = `/t/click/${trackingId}?url=${encodeURIComponent(url)}"`;
+  return Boolean(message?.htmlBody?.includes(link));
 };
 
 export const getClickStatsService = async (trackingId) => {

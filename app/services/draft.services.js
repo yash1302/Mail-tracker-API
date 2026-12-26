@@ -1,4 +1,6 @@
 import DraftModel from "../models/draftModels.js";
+import { createHttpError } from "../../common/httpError.js";
+import { requireId } from "../../common/validate.js";
 
 export const createDraftService = async (data) => {
   try {
@@ -85,17 +87,18 @@ export const getAttachmentsMetaByDraftIdService = async (
   draftId,
   attachmentIds,
 ) => {
-  try {
-    const draft = await DraftModel.findOne(
-      { _id: draftId, userId },
-      {
-        attachmentsMeta: {
-          $elemMatch: { _id: { $in: attachmentIds } },
-        },
-      },
-    );
-    return draft ? draft.attachmentsMeta : [];
-  } catch (error) {
-    throw error;
+  const draft = await findDraftByIdService(userId, requireId(draftId, "draftId"));
+  const files = (draft?.attachmentsMeta || []).filter((file) =>
+    attachmentIds.includes(file._id.toString()),
+  );
+  // Never send without a file the user chose.
+  if (files.length !== attachmentIds.length) {
+    throw createHttpError(404, "An attached file is no longer in the draft");
   }
+  return files.map(({ filename, mimeType, size, url }) => ({
+    filename,
+    mimeType,
+    size,
+    url,
+  }));
 };

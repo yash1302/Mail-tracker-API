@@ -10,9 +10,18 @@ import {
   getScheduledEmailsService,
   updatePendingScheduledEmailService,
 } from "../services/scheduledEmail.services.js";
-import { getGmailAccountByIdService } from "../services/gmail.services.js";
+import { requireActiveGmailAccount } from "../services/gmail.services.js";
 import { getAttachmentsMetaByDraftIdService } from "../services/draft.services.js";
 import { sendEmailController } from "./gmail.controller.js";
+import { createHttpError } from "../../common/httpError.js";
+import { parseAddresses } from "../../common/email.js";
+import {
+  LIMITS,
+  optionalString,
+  parseIdList,
+  requireContent,
+  requireId,
+} from "../../common/validate.js";
 import {
   parseBooleanFlag,
   parseOnMissing,
@@ -30,37 +39,26 @@ const RETRY_DELAY_MINUTES = 5;
 // a send that has been "Processing" longer than this is treated as interrupted
 const STALE_PROCESSING_MINUTES = 15;
 
-const httpError = (statusCode, message) => {
-  const error = new Error(message);
-  error.statusCode = statusCode;
-  return error;
-};
-
-// multipart/form-data sends arrays as JSON strings; JSON bodies send real arrays
-const parseList = (value) => {
-  if (value === undefined || value === null || value === "") return [];
-  if (Array.isArray(value)) return value.filter(Boolean);
+const parseTimezone = (value) => {
+  if (!value) return null;
   try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter(Boolean) : [parsed];
+    new Intl.DateTimeFormat("en", { timeZone: value });
+    return value;
   } catch {
-    return String(value)
-      .split(",")
-      .map((v) => v.trim())
-      .filter(Boolean);
+    throw createHttpError(400, "timezone is not valid");
   }
 };
 
 const parseScheduledAt = (value) => {
   const date = dayjs(value);
   if (!value || !date.isValid()) {
-    throw httpError(400, "scheduledAt must be a valid ISO date-time");
+    throw createHttpError(400, "scheduledAt must be a valid ISO date-time");
   }
   if (!date.isAfter(dayjs())) {
-    throw httpError(400, "scheduledAt must be in the future");
+    throw createHttpError(400, "scheduledAt must be in the future");
   }
   if (date.isAfter(dayjs().add(MAX_SCHEDULE_DAYS_AHEAD, "day"))) {
-    throw httpError(
+    throw createHttpError(
       400,
       `scheduledAt cannot be more than ${MAX_SCHEDULE_DAYS_AHEAD} days ahead`,
     );
@@ -143,31 +141,37 @@ const formatScheduledEmail = (email) => ({
 // POST /api/schedule
 export const scheduleEmailController = async (userId, body = {}, files = []) => {
   const personalization = readPersonalization(body);
-  let to = parseList(body.to);
+  const subject = optionalString(body.subject, "subject", LIMITS.subject) || "";
+  const html = optionalString(body.body, "body") || "";
+  const attachmentIds = parseIdList(body.attachmentIds, "attachmentIds");
+  let to = parseAddresses(body.to, "to");
+  const cc = parseAddresses(body.cc, "cc");
+  const bcc = parseAddresses(body.bcc, "bcc");
+  const timezone = parseTimezone(body.timezone);
   if (!to.length) to = personalization.recipients.map((r) => r.email);
-  if (!to.length) throw httpError(400, "At least one recipient is required");
-  if (!body.gmailAccountId) throw httpError(400, "gmailAccountId is required");
+  if (!to.length) throw createHttpError(400, "At least one recipient is required");
+  requireContent({
+    subject,
+    body: html,
+    attachments: files.length + attachmentIds.length,
+  });
 
   const scheduledAt = parseScheduledAt(body.scheduledAt);
 
-  const account = await getGmailAccountByIdService(body.gmailAccountId, userId);
-  if (!account || !account.isActive) {
-    throw httpError(404, "Gmail account not found");
-  }
+  const account = await requireActiveGmailAccount(body.gmailAccountId, userId);
 
   // before uploading files, so a 422 does not leave orphan uploads
   await validatePersonalization(userId, account, {
-    subject: body.subject || "",
-    htmlBody: body.body || "",
+    subject,
+    htmlBody: html,
     to,
     personalization,
   });
 
   // copy chosen draft attachments + upload new files now, so the scheduled
   // email does not depend on in-memory uploads or on the draft later on
-  const attachmentIds = parseList(body.attachmentIds);
   const draftAttachments =
-    body.draftId && attachmentIds.length
+    attachmentIds.length
       ? await getAttachmentsMetaByDraftIdService(
           userId,
           body.draftId,
@@ -176,31 +180,21 @@ export const scheduleEmailController = async (userId, body = {}, files = []) => 
       : [];
   const uploadedAttachments = await uploadFilesToCloudinary(files);
 
-  const html = body.body || "";
-
   const scheduledEmail = await createScheduledEmailService({
     userId,
     gmailAccountId: body.gmailAccountId,
     to,
-    cc: parseList(body.cc),
-    bcc: parseList(body.bcc),
-    subject: body.subject || "",
+    cc,
+    bcc,
+    subject,
     htmlBody: html,
     bodyPreview: stripHtml(html).slice(0, 200),
-    attachmentsMeta: [
-      ...draftAttachments.map(({ filename, mimeType, size, url }) => ({
-        filename,
-        mimeType,
-        size,
-        url,
-      })),
-      ...uploadedAttachments,
-    ],
-    draftId: body.draftId || null,
+    attachmentsMeta: [...draftAttachments, ...uploadedAttachments],
+    draftId: body.draftId ? requireId(body.draftId, "draftId") : null,
     ...personalization,
     scheduledAt,
     nextAttemptAt: scheduledAt,
-    timezone: body.timezone || null,
+    timezone,
   });
 
   return formatScheduledEmail(scheduledEmail);
@@ -213,8 +207,9 @@ export const getScheduledEmailsController = async (
   status,
 ) => {
   if (status && !Object.values(SCHEDULED_EMAIL_STATUS).includes(status)) {
-    throw httpError(400, "Invalid status filter");
+    throw createHttpError(400, "Invalid status filter");
   }
+  if (gmailAccountId) requireId(gmailAccountId, "gmailAccountId");
   const emails = await getScheduledEmailsService({
     userId,
     gmailAccountId,
@@ -225,8 +220,9 @@ export const getScheduledEmailsController = async (
 
 // GET /api/schedule/:scheduledEmailId
 export const getScheduledEmailController = async (userId, scheduledEmailId) => {
+  requireId(scheduledEmailId, "scheduledEmailId");
   const email = await getScheduledEmailByIdService(scheduledEmailId, userId);
-  if (!email) throw httpError(404, "Scheduled email not found");
+  if (!email) throw createHttpError(404, "Scheduled email not found");
   return formatScheduledEmail(email);
 };
 
@@ -237,10 +233,11 @@ export const updateScheduledEmailController = async (
   body = {},
   files = [],
 ) => {
+  requireId(scheduledEmailId, "scheduledEmailId");
   const existing = await getScheduledEmailByIdService(scheduledEmailId, userId);
-  if (!existing) throw httpError(404, "Scheduled email not found");
+  if (!existing) throw createHttpError(404, "Scheduled email not found");
   if (existing.status !== SCHEDULED) {
-    throw httpError(409, `Cannot edit an email that is ${existing.status}`);
+    throw createHttpError(409, `Cannot edit an email that is ${existing.status}`);
   }
 
   const update = {};
@@ -252,22 +249,29 @@ export const updateScheduledEmailController = async (
   }
   if (body.to !== undefined || body.recipients !== undefined) {
     update.to =
-      body.to !== undefined ? parseList(body.to) : [...existing.to];
+      body.to !== undefined ? parseAddresses(body.to, "to") : [...existing.to];
     if (!update.to.length) {
       update.to = personalization.recipients.map((r) => r.email);
     }
     if (!update.to.length) {
-      throw httpError(400, "At least one recipient is required");
+      throw createHttpError(400, "At least one recipient is required");
     }
   }
-  if (body.cc !== undefined) update.cc = parseList(body.cc);
-  if (body.bcc !== undefined) update.bcc = parseList(body.bcc);
-  if (body.subject !== undefined) update.subject = body.subject;
-  if (body.body !== undefined) {
-    update.htmlBody = body.body;
-    update.bodyPreview = stripHtml(body.body).slice(0, 200);
+  if (body.cc !== undefined) update.cc = parseAddresses(body.cc, "cc");
+  if (body.bcc !== undefined) update.bcc = parseAddresses(body.bcc, "bcc");
+  if (body.subject !== undefined) {
+    update.subject = optionalString(body.subject, "subject", LIMITS.subject) || "";
   }
-  if (body.timezone !== undefined) update.timezone = body.timezone || null;
+  if (body.body !== undefined) {
+    update.htmlBody = optionalString(body.body, "body") || "";
+    update.bodyPreview = stripHtml(update.htmlBody).slice(0, 200);
+  }
+  requireContent({
+    subject: update.subject ?? existing.subject,
+    body: update.htmlBody ?? existing.htmlBody,
+    attachments: files.length + existing.attachmentsMeta.length,
+  });
+  if (body.timezone !== undefined) update.timezone = parseTimezone(body.timezone);
 
   // re-check placeholders whenever something they depend on changed
   const personalizationKeys = [
@@ -276,13 +280,10 @@ export const updateScheduledEmailController = async (
   ];
   if (personalizationKeys.some((k) => body[k] !== undefined)) {
     Object.assign(update, personalization);
-    const account = await getGmailAccountByIdService(
-      existing.gmailAccountId,
+    const account = await requireActiveGmailAccount(
+      String(existing.gmailAccountId),
       userId,
     );
-    if (!account || !account.isActive) {
-      throw httpError(404, "Gmail account not found");
-    }
     await validatePersonalization(userId, account, {
       subject: update.subject ?? existing.subject,
       htmlBody: update.htmlBody ?? existing.htmlBody,
@@ -295,9 +296,7 @@ export const updateScheduledEmailController = async (
   if (body.existingAttachments !== undefined || files.length) {
     let kept = existing.attachmentsMeta;
     if (body.existingAttachments !== undefined) {
-      const keepIds = parseList(body.existingAttachments).map((a) =>
-        String(a?._id ?? a),
-      );
+      const keepIds = parseIdList(body.existingAttachments, "existingAttachments");
       kept = existing.attachmentsMeta.filter((a) =>
         keepIds.includes(a._id.toString()),
       );
@@ -312,7 +311,7 @@ export const updateScheduledEmailController = async (
     update,
   );
   // status changed between the read and the write (dispatcher picked it up)
-  if (!updated) throw httpError(409, "Email is already being sent");
+  if (!updated) throw createHttpError(409, "Email is already being sent");
 
   return formatScheduledEmail(updated);
 };
@@ -322,6 +321,7 @@ export const cancelScheduledEmailController = async (
   userId,
   scheduledEmailId,
 ) => {
+  requireId(scheduledEmailId, "scheduledEmailId");
   const updated = await updatePendingScheduledEmailService(
     scheduledEmailId,
     userId,
@@ -332,8 +332,8 @@ export const cancelScheduledEmailController = async (
       scheduledEmailId,
       userId,
     );
-    if (!existing) throw httpError(404, "Scheduled email not found");
-    throw httpError(409, `Cannot cancel an email that is ${existing.status}`);
+    if (!existing) throw createHttpError(404, "Scheduled email not found");
+    throw createHttpError(409, `Cannot cancel an email that is ${existing.status}`);
   }
   return formatScheduledEmail(updated);
 };
@@ -348,7 +348,7 @@ const dispatchScheduledEmail = async (email) => {
       email.bcc,
       email.subject,
       email.htmlBody,
-      email.gmailAccountId,
+      String(email.gmailAccountId),
       email.userId,
       [],
       [],
@@ -371,14 +371,19 @@ const dispatchScheduledEmail = async (email) => {
       },
     );
 
+    // Nobody got it and the reason is temporary, so it is safe to try again.
+    if (!result.success && result.results.every((r) => r.retryable)) {
+      if (email.attempts < MAX_ATTEMPTS) throw new Error(result.results[0].error);
+    }
+
     const results = [
-      ...(result?.results || []).map((r, i) => ({
-        recipient: r.recipient ?? email.to[i],
-        success: !!r.success,
-        error: r.error || null,
+      ...result.results.map((r) => ({
+        recipient: r.recipient,
+        success: r.success,
+        error: r.error || r.warning || null,
       })),
       // not sent because a value was missing and onMissing is "skip"
-      ...(result?.skipped || []).map((s) => ({
+      ...result.skipped.map((s) => ({
         recipient: s.email,
         success: false,
         skipped: true,
@@ -403,8 +408,8 @@ const dispatchScheduledEmail = async (email) => {
 
     return status;
   } catch (error) {
-    // the send failed before any recipient was processed (e.g. account
-    // disconnected, token revoked), so retrying cannot send duplicates
+    // no recipient got the email (the send failed before it started, or Gmail
+    // was down for all of them), so retrying cannot send duplicates
     const message = error?.message || String(error);
     // 4xx (e.g. 422: a saved contact value used at schedule time was deleted)
     // will fail the same way again, so don't retry those

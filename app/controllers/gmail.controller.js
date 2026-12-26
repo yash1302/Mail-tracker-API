@@ -1,5 +1,4 @@
 import { google } from "googleapis";
-import jsonwebtoken from "jsonwebtoken";
 import { createOAuth2Client } from "../config/google.js";
 import {
   accountNeedsReconnect,
@@ -11,30 +10,34 @@ import {
   createMessageService,
   createThreadService,
   deleteGmailAccountService,
+  findTrackedLinkService,
   getGmailAccountByEmailAndUserIdService,
   getGmailAccountByIdService,
   getGmailAccountsService,
   getTrackedEmailsService,
   incrementClickCountService,
+  incrementOpenCountService,
   insertGmailAccountService,
+  requireActiveGmailAccount,
 } from "../services/gmail.services.js";
 import { createHttpError } from "../../common/httpError.js";
+import { createOAuthState, readOAuthState } from "../../common/oauthState.js";
+import { requireId, requireString } from "../../common/validate.js";
+import { buildRawEmail } from "../../common/mime.js";
+import { normalizeEmail } from "../../common/email.js";
 import {
-  normalizeEmail,
   preparePersonalizedSend,
   saveContactsFromSend,
 } from "../services/personalization.services.js";
 import utils, {
   addTrackingPixel,
-  encodeHeaderValue,
+  decodeEntities,
   getGmailThreadUrl,
   getOAuthClient,
-  linkifyIfNeeded,
   replaceLinksWithTracking,
   sanitizeEmailHtml,
   stripHtml,
 } from "../../common/utils.js";
-import { gmailMessages } from "../messages/gmail.messages.js";
 import { v4 as uuidv4 } from "uuid";
 import { createFollowUpService } from "../services/followup.services.js";
 import { getAttachmentsMetaByDraftIdService } from "../services/draft.services.js";
@@ -44,51 +47,55 @@ import { getUserByIdService } from "../services/user.services.js";
 import dotenv from "dotenv";
 import messageModel from "../models/messageModel.js";
 dotenv.config();
-const { GMAILACCOUNTNOTFOUND } = gmailMessages;
 
 const { verifyToken, downloadFileFromUrl } = utils;
 
-const OAUTH_STATE_PURPOSE = "gmail-connect";
+const gmailConnect = () => ({
+  purpose: "gmail-connect",
+  redirectUri: process.env.REDIRECT_URI,
+});
+
+const isFromWebsite = (req) => {
+  try {
+    const { origin } = new URL(req.headers.referer);
+    return origin === new URL(process.env.FRONTEND_URL).origin;
+  } catch {
+    return false; // no Referer
+  }
+};
 
 // this controller is used to connect user's Gmail account via OAuth and store the credentials in DB
 export const connectGmail = async (req, res) => {
-  try {
-    const token = req.query.token;
-
-    const decoded = await verifyToken(token, process.env.JWT_SECRET);
-    if (!decoded.success || !decoded.data.id) throw new Error("Invalid token");
-
-    // Signed, so nobody can connect a Gmail account to someone else's login.
-    const state = jsonwebtoken.sign(
-      { purpose: OAUTH_STATE_PURPOSE, userId: decoded.data.id },
-      process.env.JWT_SECRET,
-      { expiresIn: "15m" },
-    );
-    const oauth2Client = createOAuth2Client(
-      process.env.REDIRECT_URI,
-    );
-    const url = oauth2Client.generateAuthUrl({
-      access_type: "offline",
-      scope: CONNECT_SCOPES,
-      prompt: "select_account consent",
-      state,
-    });
-
-    res.redirect(url);
-  } catch (error) {
-    res.status(401).json({ message: "Invalid token" });
+  const decoded = await verifyToken(req.query.token);
+  if (!decoded.success || !decoded.data.id) {
+    return res.status(401).json({ message: "Invalid token" });
   }
+  // Otherwise someone could send a victim a link with their own token in it,
+  // and the victim's Gmail would be connected to the sender's login.
+  if (!isFromWebsite(req)) {
+    return res
+      .status(403)
+      .json({ message: "Connect Gmail from the MailTracker settings page" });
+  }
+
+  const { redirectUri } = gmailConnect();
+  const url = createOAuth2Client(redirectUri).generateAuthUrl({
+    access_type: "offline",
+    scope: CONNECT_SCOPES,
+    prompt: "select_account consent",
+    state: createOAuthState(res, { ...gmailConnect(), userId: decoded.data.id }),
+  });
+  res.redirect(url);
 };
 
 // this controller handles the OAuth callback, exchanges code for tokens, fetches user email and stores everything in DB
 export const oauthCallback = async (req, res) => {
   try {
-    const state = jsonwebtoken.verify(req.query.state, process.env.JWT_SECRET);
-    if (state.purpose !== OAUTH_STATE_PURPOSE) throw new Error("Invalid state");
-    const userId = state.userId;
+    const { userId } = readOAuthState(req, res, gmailConnect());
+    const code = requireString(req.query.code, "code");
 
-    const oauth2Client = createOAuth2Client(process.env.REDIRECT_URI);
-    const { tokens } = await oauth2Client.getToken(req.query.code);
+    const oauth2Client = createOAuth2Client(gmailConnect().redirectUri);
+    const { tokens } = await oauth2Client.getToken(code);
     const scopes = (tokens.scope || "").split(" ").filter(Boolean);
     if (!scopes.includes(GMAIL_SEND_SCOPE)) {
       return res
@@ -117,12 +124,10 @@ export const oauthCallback = async (req, res) => {
 
     res.redirect(`${process.env.FRONTEND_URL}/dashboard/`);
   } catch (err) {
-    console.error("========== GMAIL OAUTH FAILED ==========");
-    console.error(err);
-    console.error("message:", err.message);
-    console.error("stack:", err.stack);
-
-    res.status(500).send("OAuth Failed");
+    console.error("Gmail OAuth failed:", err.message);
+    res
+      .status(err.statusCode || 500)
+      .send(err.statusCode ? err.message : "OAuth Failed");
   }
 };
 
@@ -159,7 +164,10 @@ export const getGmailAccountsController = async (userId) => {
 // controller to delete (deactivate) a Gmail account connection
 export const deleteGmailAccountController = async (userId, gmailAccountId) => {
   try {
-    const result = await deleteGmailAccountService(userId, gmailAccountId);
+    const result = await deleteGmailAccountService(
+      userId,
+      requireId(gmailAccountId, "gmailAccountId"),
+    );
     if (!result) throw createHttpError(404, "Gmail account not found");
     return result;
   } catch (error) {
@@ -167,6 +175,18 @@ export const deleteGmailAccountController = async (userId, gmailAccountId) => {
     throw error;
   }
 };
+
+// Errors after which the email was certainly not sent and a later try can work.
+const TEMPORARY_STATUSES = [429, 500, 502, 503, 504];
+const NOT_CONNECTED_CODES = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"];
+const isTemporaryError = (error) =>
+  NOT_CONNECTED_CODES.includes(error.code) ||
+  TEMPORARY_STATUSES.includes(
+    Number(error.status ?? error.response?.status ?? error.code),
+  );
+
+const BATCH_SIZE = 5;
+const BATCH_PAUSE_MS = 1000;
 
 // controller to send email using Gmail API, with support for attachments, tracking pixels, and link tracking.
 // It also creates corresponding records in the database for the sent email, thread, and follow-up.
@@ -188,8 +208,7 @@ export const sendEmailController = async (
   personalization = {},
 ) => {
   try {
-    const account = await getGmailAccountByIdService(gmailAccountId, userId);
-    if (!account) throw new Error(GMAILACCOUNTNOTFOUND);
+    const account = await requireActiveGmailAccount(gmailAccountId, userId);
 
     const {
       recipients: recipientsInput = [],
@@ -251,188 +270,129 @@ export const sendEmailController = async (
       base64: file.buffer.toString("base64"),
     }));
 
-    const batch_size = 5;
     const results = [];
+    // Everyone in To gets their own email. CC and BCC go on one of them only,
+    // so those people do not receive a copy per recipient.
+    let copiesPending = Boolean(cc?.length || bcc?.length);
 
-    for (let i = 0; i < recipientsToSend.length; i += batch_size) {
-      const batch = recipientsToSend.slice(i, i + batch_size);
+    const sendTo = async (recipient, copies) => {
+      // personalized subject/body for this recipient (or the plain template)
+      const personalized = prepared.byEmail.get(normalizeEmail(recipient));
+      const recipientSubject = personalized ? personalized.subject : subject;
+      const trackingId = uuidv4();
+      let finalHtml;
+      let sent;
 
-      const batchPromises = batch.map(async (recipient) => {
-        // personalized subject/body for this recipient (or the plain template)
-        const personalized = prepared.byEmail.get(normalizeEmail(recipient));
-        const recipientSubject = personalized ? personalized.subject : subject;
-        try {
-          const trackingId = uuidv4();
-          // render placeholders first, so links inside values get tracked too
-          let finalHtml = personalized ? personalized.html : html;
+      try {
+        // render placeholders first, so links inside values get tracked too
+        finalHtml = sanitizeEmailHtml(personalized ? personalized.html : html);
+        finalHtml = replaceLinksWithTracking(finalHtml, trackingId);
+        finalHtml = addTrackingPixel(finalHtml, trackingId);
 
-          finalHtml = sanitizeEmailHtml(finalHtml);
-          // finalHtml = linkifyIfNeeded(finalHtml);
-          finalHtml = replaceLinksWithTracking(finalHtml, trackingId);
-          finalHtml = addTrackingPixel(finalHtml, trackingId);
-
-          const outerBoundary = `mixed_${Date.now()}_${Math.random()}`;
-          const innerBoundary = `alt_${Date.now()}_${Math.random()}`;
-
-          const headers = [
-            `To: ${recipient}`,
-            cc?.length ? `Cc: ${cc.join(", ")}` : null,
-            bcc?.length ? `Bcc: ${bcc.join(", ")}` : null,
-            `Subject: ${encodeHeaderValue(recipientSubject)}`,
-            `From: ${account.email}`,
-            `Date: ${new Date().toUTCString()}`,
-            "MIME-Version: 1.0",
-            `Content-Type: multipart/mixed; boundary="${outerBoundary}"`,
-          ].filter(Boolean);
-
-          const alternativePart = [
-            `--${outerBoundary}`,
-            `Content-Type: multipart/alternative; boundary="${innerBoundary}"`,
-            "",
-            `--${innerBoundary}`,
-            `Content-Type: text/plain; charset="UTF-8"`,
-            "",
-            stripHtml(finalHtml),
-            "",
-            `--${innerBoundary}`,
-            `Content-Type: text/html; charset="UTF-8"`,
-            "",
-            finalHtml,
-            "",
-            `--${innerBoundary}--`,
-            "",
-          ].join("\r\n");
-
-          const attachmentParts = [];
-
-          for (const file of storedAttachments) {
-            const fileBuffer = await downloadFileFromUrl(file.url);
-
-            attachmentParts.push(
-              [
-                `--${outerBoundary}`,
-                `Content-Type: ${file.mimeType}; name="${file.filename}"`,
-                "Content-Transfer-Encoding: base64",
-                `Content-Disposition: attachment; filename="${file.filename}"`,
-                "",
-                fileBuffer.toString("base64"),
-                "",
-              ].join("\r\n"),
-            );
-          }
-
-          for (const file of processedFiles) {
-            attachmentParts.push(
-              [
-                `--${outerBoundary}`,
-                `Content-Type: ${file.mimeType}; name="${file.filename}"`,
-                "Content-Transfer-Encoding: base64",
-                `Content-Disposition: attachment; filename="${file.filename}"`,
-                "",
-                file.base64,
-                "",
-              ].join("\r\n"),
-            );
-          }
-
-          const message = [
-            headers.join("\r\n"),
-            "",
-            alternativePart,
-            ...attachmentParts,
-            `--${outerBoundary}--`,
-          ].join("\r\n");
-
-          const encodedMessage = Buffer.from(message)
-            .toString("base64")
-            .replace(/\+/g, "-")
-            .replace(/\//g, "_")
-            .replace(/=+$/, "");
-
-          const response = await gmail.users.messages.send({
-            userId: "me",
-            requestBody: { raw: encodedMessage },
-          });
-
-          const threadId = response.data.threadId;
-          const messageId = response.data.id;
-
-          const participants = [
-            account.email,
-            recipient,
-            ...(cc || []),
-            ...(bcc || []),
-          ];
-
-          // these 3 DB uploads kept sequential cuz if any of upload is failed the other would
-          // be created
-
-          // 1. THREAD
-          await createThreadService({
-            threadId,
-            userId,
-            gmailAccountId,
-            subject: recipientSubject,
-            participants,
-          });
-
-          // 2. MESSAGE
-          await createMessageService({
-            userId,
-            gmailAccountId,
-            threadId,
-            gmailMessageId: messageId,
-            type: "initial",
-            from: account.email,
-            to: [recipient],
-            cc,
-            bcc,
-            subject: recipientSubject,
-            htmlBody: finalHtml,
-            textBody: stripHtml(finalHtml),
-            bodyPreview: stripHtml(finalHtml).slice(0, 200),
-            // the template and the values used, so follow-ups can reuse them
-            ...(personalized && {
-              templateSubject: subject,
-              templateHtml: prepared.templateHtml,
-              variables: personalized.variables,
-            }),
-            trackingId,
-            direction: "outgoing",
-            attachmentsMeta: [
-              ...storedAttachments.map((f) => ({
-                filename: f.filename,
-                mimeType: f.mimeType,
-                size: f.size,
-                url: f.url,
-              })),
-              ...processedFiles.map((f) => ({
-                filename: f.filename,
-                mimeType: f.mimeType,
-                size: f.base64.length,
-              })),
-            ],
-
-            sentAt: new Date(),
-          });
-
-          // 3. FOLLOW-UP
-          await createFollowUpService({
-            threadId,
-            userId,
-            gmailAccountId,
-          });
-
-          return { recipient, success: true };
-        } catch (error) {
-          return { recipient, success: false, error: error.message };
+        const attachments = [...processedFiles];
+        for (const file of storedAttachments) {
+          const buffer = await downloadFileFromUrl(file.url);
+          attachments.push({ ...file, base64: buffer.toString("base64") });
         }
-      });
 
-      const batchResults = await Promise.all(batchPromises);
+        const response = await gmail.users.messages.send({
+          userId: "me",
+          requestBody: {
+            raw: buildRawEmail({
+              from: account.email,
+              to: [recipient],
+              ...copies,
+              subject: recipientSubject,
+              html: finalHtml,
+              attachments,
+            }),
+          },
+        });
+        sent = response.data;
+      } catch (error) {
+        return {
+          recipient,
+          success: false,
+          error: error.message,
+          retryable: isTemporaryError(error),
+        };
+      }
+
+      // The email is out. A problem from here on must not be reported as a
+      // failed send, because the user would send it again.
+      try {
+        const { id: messageId, threadId } = sent;
+        await createThreadService({
+          threadId,
+          userId,
+          gmailAccountId,
+          subject: recipientSubject,
+          participants: [account.email, recipient, ...copies.cc, ...copies.bcc],
+        });
+        await createMessageService({
+          userId,
+          gmailAccountId,
+          threadId,
+          gmailMessageId: messageId,
+          type: "initial",
+          from: account.email,
+          to: [recipient],
+          ...copies,
+          subject: recipientSubject,
+          htmlBody: finalHtml,
+          textBody: stripHtml(finalHtml),
+          bodyPreview: stripHtml(finalHtml).slice(0, 200),
+          // the template and the values used, so follow-ups can reuse them
+          ...(personalized && {
+            templateSubject: subject,
+            templateHtml: prepared.templateHtml,
+            variables: personalized.variables,
+          }),
+          trackingId,
+          direction: "outgoing",
+          attachmentsMeta: [
+            ...storedAttachments.map(({ filename, mimeType, size, url }) => ({
+              filename,
+              mimeType,
+              size,
+              url,
+            })),
+            ...processedFiles.map((f) => ({
+              filename: f.filename,
+              mimeType: f.mimeType,
+              size: f.base64.length,
+            })),
+          ],
+          sentAt: new Date(),
+        });
+        await createFollowUpService({ threadId, userId, gmailAccountId });
+        return { recipient, success: true };
+      } catch (error) {
+        console.error("Email sent but not saved:", error.message);
+        return {
+          recipient,
+          success: true,
+          warning: "Sent, but it could not be saved to your history",
+        };
+      }
+    };
+
+    for (let i = 0; i < recipientsToSend.length; i += BATCH_SIZE) {
+      if (i > 0) await new Promise((res) => setTimeout(res, BATCH_PAUSE_MS));
+      const batchResults = await Promise.all(
+        recipientsToSend
+          .slice(i, i + BATCH_SIZE)
+          .map((recipient, index) =>
+            sendTo(
+              recipient,
+              copiesPending && index === 0
+                ? { cc: cc || [], bcc: bcc || [] }
+                : { cc: [], bcc: [] },
+            ),
+          ),
+      );
+      if (copiesPending && batchResults[0].success) copiesPending = false;
       results.push(...batchResults);
-
-      await new Promise((res) => setTimeout(res, 1000));
     }
 
     // remember the values used for each recipient so the next email autofills
@@ -450,12 +410,14 @@ export const sendEmailController = async (
     }
 
     return {
-      success: true,
+      success: !results.length || results.some((r) => r.success),
       total: recipientsToSend.length,
       personalized: prepared.active,
       results,
       // recipients not sent because of onMissing: "skip"
       skipped: prepared.skipped,
+      // true when nobody in CC or BCC got a copy
+      ...(copiesPending && { copiesNotSent: true }),
     };
   } catch (error) {
     console.error("Send Email Error:", error);
@@ -468,28 +430,39 @@ export const trackClickController = async (req, res, next) => {
   try {
     const { trackingId } = req.params;
     const { url } = req.query;
-
-    if (!trackingId || !url) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid tracking link",
-      });
+    if (typeof url !== "string" || !url) {
+      throw createHttpError(400, "Invalid tracking link");
+    }
+    // Only links that are in the email, so nobody can use our address to send
+    // people to another website.
+    if (!(await findTrackedLinkService(trackingId, url))) {
+      throw createHttpError(404, "This link is not in the email");
     }
 
-    const decodedUrl = decodeURIComponent(url);
+    const isBot = /bot|crawler|spider|crawling/i.test(req.headers["user-agent"]);
+    if (!isBot) await incrementClickCountService(trackingId);
 
-    const userAgent = req.headers["user-agent"];
-    const ip = req.ip;
-
-    const isBot = /bot|crawler|spider|crawling/i.test(userAgent);
-    if (!isBot) {
-      await incrementClickCountService(trackingId);
-    }
-
-    return res.redirect(decodedUrl);
+    // Emails sent before the "&amp;" fix still have it in their links.
+    return res.redirect(decodeEntities(url));
   } catch (error) {
     next(error);
   }
+};
+
+const PIXEL = Buffer.from(
+  "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+  "base64",
+);
+
+// controller for the tracking image. It always returns the image, so an email never shows a broken one.
+export const trackOpenController = async (req, res) => {
+  try {
+    await incrementOpenCountService(req.params.trackingId);
+  } catch (error) {
+    console.error("Open tracking failed:", error.message);
+  }
+  res.set({ "Content-Type": "image/gif", "Cache-Control": "no-store" });
+  res.send(PIXEL);
 };
 
 // controller to fetch all tracked emails for a user and Gmail account.
@@ -497,6 +470,7 @@ export const trackClickController = async (req, res, next) => {
 // which can be used to display the email history and analytics in the frontend.
 export const getEmailsController = async (userId, gmailAccountId) => {
   try {
+    requireId(gmailAccountId, "gmailAccountId");
     const threads = await getTrackedEmailsService({
       userId,
       gmailAccountId,
@@ -551,9 +525,7 @@ export const getDashboardKPIController = async (
   filter = "7d",
 ) => {
   try {
-    if (!userId || !gmailAccountId) {
-      throw new Error("userId and gmailAccountId are required");
-    }
+    requireId(gmailAccountId, "gmailAccountId");
 
     // -----------------------------
     // DATE FILTER

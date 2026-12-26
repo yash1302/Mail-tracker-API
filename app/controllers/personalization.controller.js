@@ -1,10 +1,10 @@
 import { createHttpError } from "../../common/httpError.js";
 import { sanitizeEmailHtml } from "../../common/utils.js";
-import { getGmailAccountByIdService } from "../services/gmail.services.js";
+import { isValidEmail, normalizeEmail } from "../../common/email.js";
+import { optionalString, parseJsonList } from "../../common/validate.js";
+import { requireActiveGmailAccount } from "../services/gmail.services.js";
 import {
   buildRecipientContexts,
-  isValidEmail,
-  normalizeEmail,
   parseBooleanFlag,
   parseRecipientSheet,
   parseRecipientsInput,
@@ -13,25 +13,15 @@ import {
 
 const MAX_PREVIEW = 500;
 
-const parseList = (value) => {
-  if (value === undefined || value === null || value === "") return [];
-  if (Array.isArray(value)) return value;
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed : [parsed];
-  } catch {
-    return String(value).split(",").map((v) => v.trim()).filter(Boolean);
-  }
-};
-
 // Shared by preview and validate: renders the template for every recipient.
 const runPersonalization = async (userId, body = {}) => {
-  if (!body.gmailAccountId) throw createHttpError(400, "gmailAccountId is required");
-  const account = await getGmailAccountByIdService(body.gmailAccountId, userId);
-  if (!account) throw createHttpError(404, "Gmail account not found");
+  const subject = optionalString(body.subject, "subject") || "";
+  const html = optionalString(body.body, "body") || "";
+  const account = await requireActiveGmailAccount(body.gmailAccountId, userId);
 
-  const recipients = parseRecipientsInput(body.recipients);
-  let to = parseList(body.to).map(normalizeEmail);
+  // invalid emails are reported below instead of refused
+  const recipients = parseRecipientsInput(body.recipients, { checkEmails: false });
+  let to = parseJsonList(body.to).map(normalizeEmail);
   if (!to.length) to = recipients.map((r) => r.email);
   if (!to.length) throw createHttpError(400, "At least one recipient is required");
 
@@ -47,8 +37,8 @@ const runPersonalization = async (userId, body = {}) => {
   });
 
   const result = personalizeForRecipients({
-    subject: body.subject || "",
-    html: body.body || "",
+    subject,
+    html,
     contexts,
   });
   return { result, invalidEmails };

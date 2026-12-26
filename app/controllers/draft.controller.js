@@ -1,4 +1,3 @@
-import { stripHtml } from "../../common/utils.js";
 import { draftMessages } from "../messages/draft.messages.js";
 import {
   createDraftService,
@@ -7,28 +6,41 @@ import {
   getAllDraftsService,
   updateDraftService,
 } from "../services/draft.services.js";
-import utils from "../../common/utils.js";
+import { requireActiveGmailAccount } from "../services/gmail.services.js";
+import utils, { stripHtml } from "../../common/utils.js";
 import { createHttpError } from "../../common/httpError.js";
+import {
+  LIMITS,
+  optionalString,
+  parseIdList,
+  requireId,
+} from "../../common/validate.js";
 
 const { uploadFilesToCloudinary } = utils;
 
 const { DRAFTDELETED } = draftMessages;
 
+const readDraftText = (body) => ({
+  title: optionalString(body.title, "title", LIMITS.title),
+  subject: optionalString(body.subject, "subject", LIMITS.subject),
+  html: optionalString(body.body, "body"),
+});
+
 export const createDraftController = async (userId, files, body) => {
   try {
+    const { title, subject, html = "" } = readDraftText(body);
+    await requireActiveGmailAccount(body.gmailAccountId, userId);
     const attachmentsMeta = await uploadFilesToCloudinary(files);
-
-    const html = body.body || "";
     const text = stripHtml(html);
 
     const result = await createDraftService({
       userId,
       gmailAccountId: body.gmailAccountId,
-      subject: body.subject,
+      subject,
       htmlBody: html,
       textBody: text,
       bodyPreview: text.slice(0, 200),
-      draftTitle: body.title,
+      draftTitle: title,
       attachmentsMeta,
     });
 
@@ -41,9 +53,7 @@ export const createDraftController = async (userId, files, body) => {
 
 export const getAllDraftsController = async (userId, gmailAccountId) => {
   try {
-    if (!userId || !gmailAccountId) {
-      throw new Error("userId and gmailAccountId are required");
-    }
+    requireId(gmailAccountId, "gmailAccountId");
 
     const drafts = await getAllDraftsService(userId, gmailAccountId);
 
@@ -68,25 +78,22 @@ export const getAllDraftsController = async (userId, gmailAccountId) => {
 
 export const updateDraftController = async (userId, id, body, files) => {
   try {
+    requireId(id, "id");
+    const { title, subject, html: newHtml } = readDraftText(body);
     const existingDraft = await findDraftByIdService(userId, id);
 
     if (!existingDraft) {
       throw createHttpError(404, "Draft not found");
     }
 
-    let existingIds = [];
-
-    if (body.existingAttachments) {
-      try {
-        existingIds = JSON.parse(body.existingAttachments).map((a) => a._id);
-      } catch {
-        existingIds = [];
-      }
+    // Files are only removed when the request lists the ones to keep.
+    let keptAttachments = existingDraft.attachmentsMeta || [];
+    if (body.existingAttachments !== undefined) {
+      const keepIds = parseIdList(body.existingAttachments, "existingAttachments");
+      keptAttachments = keptAttachments.filter((file) =>
+        keepIds.includes(file._id.toString()),
+      );
     }
-
-    const keptAttachments = (existingDraft.attachmentsMeta || []).filter(
-      (file) => existingIds.includes(file._id.toString()),
-    );
 
     const newAttachments = files?.length
       ? await uploadFilesToCloudinary(files)
@@ -94,12 +101,12 @@ export const updateDraftController = async (userId, id, body, files) => {
 
     const finalAttachments = [...keptAttachments, ...newAttachments];
 
-    const html = body.body ?? existingDraft.htmlBody;
+    const html = newHtml ?? existingDraft.htmlBody;
     const text = stripHtml(html);
 
     const updatedDraft = await updateDraftService(userId, id, {
-      draftTitle: body.title ?? existingDraft.draftTitle,
-      subject: body.subject ?? existingDraft.subject,
+      draftTitle: title ?? existingDraft.draftTitle,
+      subject: subject ?? existingDraft.subject,
       htmlBody: html,
       textBody: text,
       bodyPreview: text.slice(0, 200),
@@ -116,6 +123,7 @@ export const updateDraftController = async (userId, id, body, files) => {
 
 export const deleteDraftController = async (userId, id) => {
   try {
+    requireId(id, "draftId");
     const existingDraft = await findDraftByIdService(userId, id);
 
     if (!existingDraft) {

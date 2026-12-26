@@ -7,7 +7,8 @@ import {
   updateDraftController,
 } from "../controllers/draft.controller.js";
 import { responseHandler } from "../../common/messageHandlers.js";
-import upload from "../middleware/multer.js";
+import { uploadAttachments } from "../middleware/multer.js";
+import { isId } from "../../common/validate.js";
 import { authenticateJwtToken } from "../../middleware/authentication.middleware.js";
 
 const draftRoutes = express.Router();
@@ -18,7 +19,7 @@ const { GET_DRAFTS, CREATE_DRAFT, UPDATE_DRAFT, DELETE_DRAFT } =
 draftRoutes.post(
   CREATE_DRAFT,
   authenticateJwtToken,
-  upload.array("files"),
+  uploadAttachments,
   async (req, res, next) => {
     try {
       const files = req?.files || [];
@@ -43,7 +44,7 @@ draftRoutes.get(GET_DRAFTS, authenticateJwtToken, async (req, res, next) => {
   }
 });
 
-draftRoutes.put(UPDATE_DRAFT, authenticateJwtToken, upload.array("files"), async (req, res, next) => {
+draftRoutes.put(UPDATE_DRAFT, authenticateJwtToken, uploadAttachments, async (req, res, next) => {
   try {
     const { id } = req.query;
     const body = req.body;
@@ -57,7 +58,9 @@ draftRoutes.put(UPDATE_DRAFT, authenticateJwtToken, upload.array("files"), async
 
 draftRoutes.delete(DELETE_DRAFT, authenticateJwtToken, async (req, res, next) => {
   try {
-    const { id } = req.query;
+    const { draftId } = req.params;
+    // The website sends the text ":id" in the path and the real id in ?id=
+    const id = isId(draftId) ? draftId : (req.query.id ?? draftId);
     const result = await deleteDraftController(res.locals.id, id);
     res.status(200).json(new responseHandler(result));
   } catch (error) {

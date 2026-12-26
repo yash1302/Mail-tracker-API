@@ -8,10 +8,8 @@ import {
   getContactsService,
   updateContactService,
 } from "../services/contact.services.js";
-import {
-  isValidEmail,
-  normalizeEmail,
-} from "../services/personalization.services.js";
+import { isValidEmail, normalizeEmail } from "../../common/email.js";
+import { LIMITS, optionalString, requireId } from "../../common/validate.js";
 
 const MAX_BULK = 500;
 const NAME_FIELDS = ["firstName", "lastName", "company"];
@@ -48,7 +46,7 @@ const cleanVariables = (variables = {}) => {
     const key = toVariableKey(rawKey);
     if (!key || value === undefined || value === null) continue;
     if (typeof value === "object") continue;
-    out[key] = String(value).trim();
+    out[key] = optionalString(String(value), key, LIMITS.field).trim();
   }
   return out;
 };
@@ -61,14 +59,16 @@ const toContactFields = (body = {}, { partial = false } = {}) => {
     const variables = cleanVariables(body.variables);
     for (const f of NAME_FIELDS) {
       if (variables[f] !== undefined) {
-        fields[f] = variables[f] || null;
+        fields[f] = optionalString(variables[f], f, LIMITS.title) || null;
         delete variables[f];
       }
     }
     fields.variables = variables;
   }
   for (const f of NAME_FIELDS) {
-    if (body[f] !== undefined) fields[f] = body[f] ? String(body[f]).trim() : null;
+    if (body[f] !== undefined) {
+      fields[f] = optionalString(body[f], f, LIMITS.title)?.trim() || null;
+    }
   }
   if (!partial || body.email !== undefined) {
     const email = normalizeEmail(body.email || "");
@@ -88,7 +88,7 @@ export const getContactsController = async (userId, query = {}) => {
 
   const { items, total } = await getContactsService({
     userId,
-    search: query.search?.trim(),
+    search: optionalString(query.search, "search")?.trim(),
     emails,
     page,
     limit: emails.length ? Math.max(limit, emails.length) : limit,
@@ -97,6 +97,7 @@ export const getContactsController = async (userId, query = {}) => {
 };
 
 export const getContactController = async (userId, contactId) => {
+  requireId(contactId, "contactId");
   const contact = await getContactByIdService(userId, contactId);
   if (!contact) throw createHttpError(404, "Contact not found");
   return formatContact(contact);
@@ -117,6 +118,7 @@ export const createContactController = async (userId, body) => {
 
 // PUT replaces `variables` as a whole when it is sent; other fields are partial.
 export const updateContactController = async (userId, contactId, body) => {
+  requireId(contactId, "contactId");
   const fields = toContactFields(body, { partial: true });
   try {
     const contact = await updateContactService(userId, contactId, fields);
@@ -131,6 +133,7 @@ export const updateContactController = async (userId, contactId, body) => {
 };
 
 export const deleteContactController = async (userId, contactId) => {
+  requireId(contactId, "contactId");
   const contact = await deleteContactService(userId, contactId);
   if (!contact) throw createHttpError(404, "Contact not found");
   return { id: contact._id, deleted: true };
@@ -159,6 +162,9 @@ export const bulkUpsertContactsController = async (userId, body = {}) => {
   const seen = new Set();
   list.forEach((item, index) => {
     try {
+      if (!item || typeof item !== "object") {
+        throw createHttpError(400, "Each contact must be an object");
+      }
       const fields = toContactFields(item);
       if (seen.has(fields.email)) return;
       seen.add(fields.email);

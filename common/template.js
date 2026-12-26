@@ -14,9 +14,11 @@
 const ESCAPED_OPEN_SENTINEL = "\u0000LBRACE2\u0000";
 
 // name: starts with a letter/underscore, then letters, digits, _, -, . or spaces
-// fallback: "double", 'single' or “smart” quoted text
+// fallback: "double", 'single' or “smart” quoted text without "{{"
+// The name ends with a non-space and the fallback stops at the next "{{", so
+// that long unfinished placeholders cannot make this regex slow.
 const PLACEHOLDER_REGEX =
-  /\{\{\s*([A-Za-z_][\w .-]*?)\s*(?:\|\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”)\s*)?\}\}/g;
+  /\{\{\s*([A-Za-z_](?:[\w .-]*[\w.-])?)\s*(?:\|\s*(?:"((?:(?!\{\{)[^"])*)"|'((?:(?!\{\{)[^'])*)'|“((?:(?!\{\{)[^”])*)”)\s*)?\}\}/g;
 
 // anything still looking like a placeholder after rendering is malformed
 const LEFTOVER_REGEX = /\{\{[^{}]*\}\}/g;
@@ -65,10 +67,10 @@ export const toVariableKey = (name = "") => {
 // characters ({{<b>first</b>Name}}, {{name&nbsp;| &quot;x&quot;}}). Clean up
 // the inside of every {{ ... }} so it is matched as one token.
 export const normalizeTemplateHtml = (html = "") =>
-  String(html).replace(/\{\{([\s\S]*?)\}\}/g, (match, inner) => {
-    if (inner.length > 300) return match; // not a placeholder
+  // longer than 300 characters is not a placeholder
+  String(html).replace(/\{\{((?:(?!\{\{)[\s\S]){0,300}?)\}\}/g, (match, inner) => {
     const cleaned = inner
-      .replace(/<[^>]*>/g, "")
+      .replace(/<[^<>]*>/g, "")
       .replace(/&nbsp;|&#160;/g, " ")
       .replace(/&quot;|&#34;/g, '"')
       .replace(/&#39;|&apos;/g, "'")

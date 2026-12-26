@@ -1,15 +1,15 @@
 import { google } from "googleapis";
-import {
+import utils, {
   addTrackingPixel,
   getGmailThreadUrl,
   getOAuthClient,
-  linkifyIfNeeded,
   replaceLinksWithTracking,
   sanitizeEmailHtml,
   stripHtml,
 } from "../../common/utils.js";
 import {
   getGmailAccountByIdService,
+  requireActiveGmailAccount,
   updateTrackedEmailService,
 } from "../services/gmail.services.js";
 import {
@@ -20,15 +20,19 @@ import followupModel from "../models/followup.model.js";
 import messageModel from "../models/messageModel.js";
 import { v4 as uuidv4 } from "uuid";
 import { getAttachmentsMetaByDraftIdService } from "../services/draft.services.js";
-import utils from "../../common/utils.js";
 import { createHttpError } from "../../common/httpError.js";
+import { normalizeEmail } from "../../common/email.js";
+import { buildRawEmail } from "../../common/mime.js";
 import {
-  normalizeEmail,
-  preparePersonalizedSend,
-} from "../services/personalization.services.js";
+  optionalString,
+  requireContent,
+  requireId,
+} from "../../common/validate.js";
+import { preparePersonalizedSend } from "../services/personalization.services.js";
 const { downloadFileFromUrl } = utils;
 
 export const getFollowUpsController = async (userId, gmailAccountId) => {
+  requireId(gmailAccountId, "gmailAccountId");
   const account = await getGmailAccountByIdService(gmailAccountId, userId);
   const followUps = await getFollowUpsService(userId, gmailAccountId);
   const data = followUps.map((followUp) => ({
@@ -43,11 +47,31 @@ export const getFollowUpsController = async (userId, gmailAccountId) => {
   };
 };
 
+const STATUS_UPDATES = {
+  // The website calls this "Stop following up". It stays active, so the list
+  // still shows it with a Resume button.
+  snooze: () => ({ status: "Stopped", isActive: true, stoppedReason: "MANUAL" }),
+  dismiss: () => ({ status: "Stopped", isActive: false, stoppedReason: "MANUAL" }),
+  complete: () => ({
+    status: "Completed",
+    isActive: false,
+    stoppedReason: "MANUAL",
+    lastFollowUpSentAt: new Date(),
+  }),
+  resume: () => ({ status: "Pending", isActive: true }),
+};
+
 export const updateFollowUpStatusController = async (
   userId,
   followUpId,
   action,
 ) => {
+  requireId(followUpId, "followUpId");
+  if (action !== "replied" && !Object.hasOwn(STATUS_UPDATES, action)) {
+    const actions = ["replied", ...Object.keys(STATUS_UPDATES)].join(", ");
+    throw createHttpError(400, `action must be one of: ${actions}`);
+  }
+
   // The user says the person replied, for a reply the add-on did not see.
   if (action === "replied") {
     const followUp = await followupModel.findOne({ _id: followUpId, userId });
@@ -59,28 +83,7 @@ export const updateFollowUpStatusController = async (
     return followupModel.findById(followUp._id);
   }
 
-  let update = {};
-
-  if (action === "snooze") {
-    update = { status: "Stopped", isActive: true, stoppedReason: "MANUAL" };
-  }
-
-  if (action === "dismiss") {
-    update = { status: "Stopped", isActive: false, stoppedReason: "MANUAL" };
-  }
-
-  if (action === "complete") {
-    update = {
-      status: "Completed",
-      isActive: false,
-      stoppedReason: "MANUAL",
-      lastFollowUpSentAt: new Date(),
-    };
-  }
-
-  if (action === "resume") {
-    update = { status: "Pending", isActive: true };
-  }
+  const update = STATUS_UPDATES[action]();
 
   const updated = await followupModel.findOneAndUpdate(
     { _id: followUpId, userId },
@@ -101,19 +104,23 @@ export const sendFollowUpController = async (
   draftId = null,
 ) => {
   try {
-    if (attachmentIds.length > 0 && !draftId) {
-      throw new Error("draftId is required when using attachmentIds");
-    }
-
-    const account = await getGmailAccountByIdService(gmailAccountId, userId);
-    if (!account) throw new Error("Gmail account not found");
+    requireId(messageId, "messageId");
+    requireContent({
+      body: optionalString(html, "body"),
+      attachments: files.length + attachmentIds.length,
+    });
+    const account = await requireActiveGmailAccount(gmailAccountId, userId);
 
     const email = await messageModel.findOne({
       _id: messageId,
       userId,
       gmailAccountId,
     });
-    if (!email) throw new Error("Message not found");
+    if (!email) throw createHttpError(404, "Message not found");
+
+    // Answering a reply goes to the person who wrote it.
+    const isAnswer = email.direction === "incoming";
+    const to = isAnswer ? [email.from] : email.to;
 
     const auth = getOAuthClient(account.refreshToken);
 
@@ -153,7 +160,7 @@ export const sendFollowUpController = async (
     // {{placeholders}} in a follow-up are filled with the values used for the
     // original email (plus saved contact data and built-ins). Throws 422 if a
     // value is missing, before anything is sent.
-    const [recipientEmail] = email.to || [];
+    const [recipientEmail] = to || [];
     if (recipientEmail) {
       const storedVariables =
         email.variables instanceof Map
@@ -176,13 +183,13 @@ export const sendFollowUpController = async (
     }
 
     finalHtml = sanitizeEmailHtml(finalHtml);
-    // finalHtml = linkifyIfNeeded(finalHtml);
     finalHtml = replaceLinksWithTracking(finalHtml, trackingId);
     finalHtml = addTrackingPixel(finalHtml, trackingId);
 
-    const subject = email.subject.startsWith("Re:")
-      ? email.subject
-      : `Re: ${email.subject}`;
+    const originalSubject = email.subject || "";
+    const subject = /^re:/i.test(originalSubject)
+      ? originalSubject
+      : `Re: ${originalSubject}`.trim();
 
     let storedAttachments = [];
     if (attachmentIds.length) {
@@ -202,156 +209,91 @@ export const sendFollowUpController = async (
     const storedFilesWithBuffer = await Promise.all(
       storedAttachments.map(async (file) => {
         const buffer = await downloadFileFromUrl(file.url);
-        return { ...file, buffer };
+        return { ...file, base64: buffer.toString("base64") };
       }),
     );
 
-    const outerBoundary = `mixed_${Date.now()}`;
-    const innerBoundary = `alt_${Date.now()}`;
-
-    const headers = [
-      `To: ${email.to.join(", ")}`,
-      email.cc?.length ? `Cc: ${email.cc.join(", ")}` : null,
-      email.bcc?.length ? `Bcc: ${email.bcc.join(", ")}` : null,
-      `Subject: ${subject}`,
-      `From: ${account.email}`,
-      gmailMessageId ? `In-Reply-To: ${gmailMessageId}` : null,
-      gmailMessageId ? `References: ${gmailMessageId}` : null,
-      `Date: ${new Date().toUTCString()}`,
-      "MIME-Version: 1.0",
-      `Content-Type: multipart/mixed; boundary="${outerBoundary}"`,
-    ].filter(Boolean);
-
-    const alternativePart = [
-      `--${outerBoundary}`,
-      `Content-Type: multipart/alternative; boundary="${innerBoundary}"`,
-      "",
-      `--${innerBoundary}`,
-      `Content-Type: text/plain; charset="UTF-8"`,
-      "",
-      stripHtml(finalHtml),
-      "",
-      `--${innerBoundary}`,
-      `Content-Type: text/html; charset="UTF-8"`,
-      "",
-      finalHtml,
-      "",
-      `--${innerBoundary}--`,
-      "",
-    ].join("\r\n");
-
-    const attachmentParts = [];
-
-    for (const file of storedFilesWithBuffer) {
-      attachmentParts.push(
-        [
-          `--${outerBoundary}`,
-          `Content-Type: ${file.mimeType}; name="${file.filename}"`,
-          "Content-Transfer-Encoding: base64",
-          `Content-Disposition: attachment; filename="${file.filename}"`,
-          "",
-          file.buffer.toString("base64"),
-          "",
-        ].join("\r\n"),
-      );
-    }
-
-    for (const file of processedFiles) {
-      attachmentParts.push(
-        [
-          `--${outerBoundary}`,
-          `Content-Type: ${file.mimeType}; name="${file.filename}"`,
-          "Content-Transfer-Encoding: base64",
-          `Content-Disposition: attachment; filename="${file.filename}"`,
-          "",
-          file.base64,
-          "",
-        ].join("\r\n"),
-      );
-    }
-
-    const message = [
-      headers.join("\r\n"),
-      "",
-      alternativePart,
-      ...attachmentParts,
-      `--${outerBoundary}--`,
-    ].join("\r\n");
-
-    const encodedMessage = Buffer.from(message)
-      .toString("base64")
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-
-    const response = await gmail.users.messages.send({
-      userId: "me",
-      requestBody: {
-        raw: encodedMessage,
-        threadId: email.threadId,
-      },
-    });
-
-    await messageModel.create({
-      userId,
-      gmailAccountId,
-      threadId: email.threadId,
-      gmailMessageId: response.data.id,
-      type: finalType,
-      direction: "outgoing",
-
-      from: account.email,
-      to: email.to,
-      cc: email.cc,
-      bcc: email.bcc,
-
-      subject,
-      htmlBody: finalHtml,
-      textBody: stripHtml(finalHtml),
-      bodyPreview: stripHtml(finalHtml).slice(0, 200),
-
-      trackingId,
-
-      attachmentsMeta: [
-        ...storedAttachments,
-        ...processedFiles.map((f) => ({
-          filename: f.filename,
-          mimeType: f.mimeType,
-          size: f.base64.length,
-        })),
-      ],
-
-      sentAt: new Date(),
-    });
-    if (finalType === "followup") {
-      await followupModel.findOneAndUpdate(
-        { threadId: email.threadId, userId, gmailAccountId },
-        {
-          $inc: { followUpCount: 1 },
-          $set: {
-            lastFollowUpSentAt: new Date(),
-            nextFollowUpDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-            status: "Pending",
-            isActive: true,
-          },
+    const response = await gmail.users.messages
+      .send({
+        userId: "me",
+        requestBody: {
+          raw: buildRawEmail({
+            from: account.email,
+            to,
+            cc: email.cc,
+            bcc: email.bcc,
+            subject,
+            html: finalHtml,
+            inReplyTo: gmailMessageId,
+            attachments: [...storedFilesWithBuffer, ...processedFiles],
+          }),
+          threadId: email.threadId,
         },
-      );
-    }
+      })
+      .catch((error) => {
+        throw createHttpError(502, `The follow-up was not sent: ${error.message}`);
+      });
 
-    return {
+    const result = {
       success: true,
       message:
         finalType === "reply"
           ? "Reply sent successfully"
           : "Follow-up sent successfully",
     };
+
+    // The email is out, so a problem from here on is not a failed send.
+    try {
+      await messageModel.create({
+        userId,
+        gmailAccountId,
+        threadId: email.threadId,
+        gmailMessageId: response.data.id,
+        type: finalType,
+        direction: "outgoing",
+        from: account.email,
+        to,
+        cc: email.cc,
+        bcc: email.bcc,
+        subject,
+        htmlBody: finalHtml,
+        textBody: stripHtml(finalHtml),
+        bodyPreview: stripHtml(finalHtml).slice(0, 200),
+        trackingId,
+        attachmentsMeta: [
+          ...storedAttachments,
+          ...processedFiles.map((f) => ({
+            filename: f.filename,
+            mimeType: f.mimeType,
+            size: f.base64.length,
+          })),
+        ],
+        sentAt: new Date(),
+      });
+      if (finalType === "followup") {
+        await followupModel.findOneAndUpdate(
+          { threadId: email.threadId, userId, gmailAccountId },
+          {
+            $inc: { followUpCount: 1 },
+            $set: {
+              lastFollowUpSentAt: new Date(),
+              nextFollowUpDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+              status: "Pending",
+              isActive: true,
+            },
+          },
+        );
+      }
+      return result;
+    } catch (error) {
+      console.error("Follow-up sent but not saved:", error.message);
+      return {
+        ...result,
+        warning: "Sent, but it could not be saved to your history",
+      };
+    }
   } catch (error) {
-    console.error("Send Follow-up Error:", error);
-    return {
-      success: false,
-      message: error.message || "Failed to send follow-up",
-      // e.g. { missingVariables: [{ email, missing: ["company"] }] }
-      ...(error.details !== undefined && { details: error.details }),
-    };
+    console.error("Send Follow-up Error:", error.message);
+    throw error;
   }
 };

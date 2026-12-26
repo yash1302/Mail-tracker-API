@@ -35,6 +35,7 @@ const messageSchema = new mongoose.Schema({
   ],
   trackingId: String,
   clicksCount: { type: Number, default: 0 },
+  opensCount: { type: Number, default: 0 },
   lastOpenedAt: Date,
   lastClickedAt: Date,
   isReplied: { type: Boolean, default: false },

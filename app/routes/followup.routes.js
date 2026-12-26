@@ -7,7 +7,9 @@ import {
   updateFollowUpStatusController,
 } from "../controllers/followup.controller.js";
 import { authenticateJwtToken } from "../../middleware/authentication.middleware.js";
-import upload from "../middleware/multer.js";
+import { uploadAttachments } from "../middleware/multer.js";
+import { parseIdList } from "../../common/validate.js";
+import { runOnce } from "../services/limit.services.js";
 const { GET_FOLLOWUPS, UPDATE_FOLLOWUP_STATUS, SEND_FOLLOWUP } =
   followUpRoutesConstants;
 
@@ -52,26 +54,25 @@ followUpRoutes.patch(
 followUpRoutes.post(
   SEND_FOLLOWUP,
   authenticateJwtToken,
-  upload.array("files"),
+  uploadAttachments,
   async (req, res, next) => {
     try {
-      const {
-        gmailAccountId,
-        messageId,
-        body,
-        draftId,
-        attachmentIds = [],
-      } = req.body;
-      const { id } = res.locals;
-      const files = req?.files || [];
-      const result = await sendFollowUpController(
-        id,
-        messageId,
-        gmailAccountId,
-        body,
-        files,
-        JSON.parse(attachmentIds),
-        draftId,
+      const { body } = req;
+      const { id: userId } = res.locals;
+      const files = req.files || [];
+      const attachmentIds = parseIdList(body.attachmentIds, "attachmentIds");
+      const result = await runOnce(
+        { userId, action: "follow-up", body, files },
+        () =>
+          sendFollowUpController(
+            userId,
+            body.messageId,
+            body.gmailAccountId,
+            body.body,
+            files,
+            attachmentIds,
+            body.draftId,
+          ),
       );
       res.status(200).json(new responseHandler(result));
     } catch (error) {

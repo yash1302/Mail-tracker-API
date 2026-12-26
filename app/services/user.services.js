@@ -1,42 +1,14 @@
 import User from "../models/userModel.js";
 
-export const createUserService = async (user) => {
-  try {
-    const newUser = new User(user);
-    await newUser.save();
-    return newUser;
-  } catch (error) {
-    console.error(error);
-    throw error;
-  }
-};
+const IGNORE_CASE = { locale: "en", strength: 2 };
 
-export const findUserByEmailService = async (googleId) => {
-  try {
-    const user = await User.findOne({ googleId });
-    return user;
-  } catch (error) {
-    console.error(error);
-    throw error;
-  }
-};
+export const createUserService = async (user) => User.create(user);
 
-export const getUsersService = async () => {
-  try {
-    const users = await User.find();
-    return users;
-  } catch (error) {
-    console.error(error);
-    throw error;
-  }
-};
+// Older accounts can have capital letters in their email.
+export const findUserByEmailService = async (email) =>
+  User.findOne({ email }).collation(IGNORE_CASE);
 
-export const getUserByIdService = async (userId) => {
-  try {
-    const user = await User.findById(userId);
-    return user;
-  } catch (error) {
-    console.error(error);
-    throw error;
-  }
-};
+export const findUserByGoogleIdService = async (googleId) =>
+  User.findOne({ googleId });
+
+export const getUserByIdService = async (userId) => User.findById(userId);

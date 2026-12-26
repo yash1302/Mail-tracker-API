@@ -1,4 +1,3 @@
-import bcrypt from "bcrypt";
 import jsonwebtoken from "jsonwebtoken";
 import dotenv from "dotenv";
 import { v2 as cloudinary } from "cloudinary";
@@ -13,35 +12,21 @@ dotenv.config();
 
 const secretKey = process.env.JWT_SECRET;
 
-const hashPassword = async (password) => {
-  try {
-    return await bcrypt.hash(password, 10);
-  } catch (error) {
-    throw error;
-  }
-};
-
-const verifyPassword = async (password, hashedPassword) => {
-  try {
-    return await bcrypt.compare(password, hashedPassword);
-  } catch (error) {
-    throw error;
-  }
-};
-
 const generateJwtToken = async (data) => {
   const options = { expiresIn: "1h" };
-  return jsonwebtoken.sign(data, secretKey, options);
+  return jsonwebtoken.sign({ ...data, type: "access" }, secretKey, options);
 };
 
 const generateRefreshToken = async (data) => {
   const options = { expiresIn: "7d" };
-  return jsonwebtoken.sign(data, secretKey, options);
+  return jsonwebtoken.sign({ ...data, type: "refresh" }, secretKey, options);
 };
 
+// Accepts login tokens only. Refresh tokens live longer and must not log in.
 const verifyToken = async (token) => {
   try {
     const decoded = jsonwebtoken.verify(token, secretKey);
+    if (decoded.type !== "access") throw new Error("Not a login token");
     return { success: true, data: decoded };
   } catch (err) {
     return { success: false, message: err.message };
@@ -79,7 +64,7 @@ export const addTrackingPixel = (html, trackingId) => {
       src="${process.env.API_URL}api/gmail/t/open/${trackingId}?r=${Math.random()}" 
       width="1" 
       height="1" 
-      style="display:none; opacity:0;" 
+      style="opacity:0;" 
       alt=""
     />`;
   return html + pixel;
@@ -92,20 +77,13 @@ export const replaceLinksWithTracking = (html, trackingId) => {
   return html.replace(
     /<a\s+([^>]*?)href=["'](.*?)["']([^>]*)>/gi,
     (match, pre, url, post) => {
-      if (
-        !url ||
-        url.startsWith("#") ||
-        url.startsWith("mailto:") ||
-        url.startsWith("tel:")
-      ) {
+      // leaves mailto:, tel:, #anchors and links that are already tracked
+      if (!/^https?:\/\//i.test(url) || url.includes("/t/click/")) {
         return match;
       }
 
-      if (url.includes("/t/click/")) {
-        return match;
-      }
-
-      const encoded = encodeURIComponent(url);
+      // in HTML the "&" of a URL is written as "&amp;"
+      const encoded = encodeURIComponent(decodeEntities(url));
       const trackedUrl = `${process.env.API_URL}api/gmail/t/click/${trackingId}?url=${encoded}`;
 
       return `<a ${pre}href="${trackedUrl}" ${post}>`;
@@ -123,17 +101,18 @@ export const encodeHeaderValue = (value = "") => {
   return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
 };
 
-export const stripHtml = (html) => {
-  if (!html) return "";
-  return html
-    .replace(/<[^>]*>/g, "") // Remove HTML tags
-    .replace(/&nbsp;/g, " ") // Replace nbsp with space
+export const decodeEntities = (text) =>
+  text
+    .replace(/&nbsp;/g, " ")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&")
-    .trim();
-};
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+
+// [^<>] instead of [^>] keeps this fast on long text full of "<".
+export const stripHtml = (html) =>
+  html ? decodeEntities(html.replace(/<[^<>]*>/g, "")).trim() : "";
 
 // This util is used to sanitize the HTML content of emails to prevent XSS attacks
 // and ensure that only safe and allowed HTML tags and attributes are included.
@@ -282,10 +261,6 @@ export const cleanReplyBody = (html) => {
   return $("body").html() || $.html();
 };
 
-export const generateOTP = () => {
-  return Math.floor(100000 + Math.random() * 900000).toString();
-};
-
 export const cleanAiEmailBody = (html = "") => {
   return convert(html, {
     wordwrap: false,
@@ -320,6 +295,7 @@ export const buildAIReplyPrompt = ({
   type = "reply",
   followupStage = 1,
   subject = "",
+  senderName = "",
 }) => {
   const isFollowup = type === "followup";
 
@@ -495,14 +471,14 @@ EXAMPLE OUTPUT
 
 {
   "subject": "${subject || "Backend Developer Opportunity"}",
-  "body": "<p>Hi John,</p><p>Thank you for your email.</p><p>I appreciate your response and would be happy to discuss the opportunity further.</p><p>Looking forward to hearing from you.</p><p>Best regards,<br/>Yashvardhan Jadhav</p>"
+  "body": "<p>Hi John,</p><p>Thank you for your email.</p><p>I appreciate your response and would be happy to discuss the opportunity further.</p><p>Looking forward to hearing from you.</p><p>Best regards,<br/>${senderName}</p>"
 }
 `;
 };
 
 export const generateGeminiReply = async ({ prompt, systemInstruction }) => {
   const response = await geminiAI.models.generateContent({
-    model: "	gemini-3.1-flash-lite",
+    model: "gemini-3.1-flash-lite",
 
     contents: prompt,
 
@@ -521,8 +497,6 @@ You are an AI email assistant.
 };
 
 export default {
-  hashPassword,
-  verifyPassword,
   generateJwtToken,
   verifyToken,
   generateRefreshToken,

@@ -14,11 +14,18 @@ export const getHeader = (message, name) =>
   )?.value;
 
 const getAddress = (value = "") =>
-  (value.match(/<([^>]+)>/)?.[1] || value).trim().toLowerCase();
+  (value.match(/<([^<>]+)>/)?.[1] || value).trim().toLowerCase();
+
+// "Address not found" and similar messages from a mail server.
+const isBounce = (message, from) =>
+  /^(mailer-daemon|postmaster)@/.test(from) ||
+  !!getHeader(message, "X-Failed-Recipients");
 
 export const isIncomingMessage = (message, accountEmail) => {
-  const from = getHeader(message, "From");
-  return !!from && getAddress(from) !== accountEmail.toLowerCase();
+  const from = getAddress(getHeader(message, "From"));
+  return (
+    !!from && from !== accountEmail.toLowerCase() && !isBounce(message, from)
+  );
 };
 
 // The body can be nested, for example when the reply has attachments.

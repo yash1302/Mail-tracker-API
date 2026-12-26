@@ -55,31 +55,21 @@ gcloud workspace-add-ons deployments replace mailtracker --deployment-file=addon
 3. In Gmail, open the reply and click the MailTracker icon in the right side panel. Allow access when asked.
 4. The card should say "Reply recorded", and the website should show the reply.
 
-The 4-hour reply check still runs at this stage, so it can save the reply first. The card then says "Tracked email" with the reply counted.
-
 If something fails, check the server log:
 
 - `Rejected add-on request`: `API_URL`, `onTriggerFunction` or `ADDON_SERVICE_ACCOUNT_EMAIL` does not match.
 - `Rejected add-on user token`: `ADDON_OAUTH_CLIENT_ID` is wrong.
 - `Add-on could not read the thread`: Google refused the whole thread, so only the open message was read. This is handled, but users must then open the reply itself.
 
-## 6. Turn off full mailbox access
+## 6. What the app no longer reads
 
-Do this only after the test works and the new frontend is live:
+The app asks only for `gmail.send` and `userinfo.email`. It never reads the mailbox:
 
-```
-GMAIL_MAILBOX_ACCESS=false
-```
-
-After a restart:
-
-- Connecting Gmail no longer asks for `gmail.readonly`.
-- The 4-hour reply check stops, and the old reply-check and attachment routes answer 410.
-- Accounts with the old access are marked `needsReconnect`. Their old permission stays active at Google until they remove MailTracker at https://myaccount.google.com/connections and connect again.
+- Replies are recorded only by the add-on, when a user opens them in Gmail.
+- There is no reply-check job, and no reply-check or attachment-download route.
+- Accounts connected with the old `gmail.readonly` access are marked `needsReconnect`. That permission stays active at Google until the user removes MailTracker at https://myaccount.google.com/connections and connects again.
 - Follow-ups use a Message-ID saved by the add-on. If there is none yet, the email is still sent, but it may not appear in the recipient's original thread.
-
-To undo it, remove the variable, restart, and have users who connected in the meantime reconnect.
 
 ## 7. Publish
 
-Remove `gmail.readonly` from the consent screen, submit the app for Google's OAuth verification, then publish the add-on in the Marketplace SDK. The public or private choice cannot be changed later.
+Make sure the consent screen lists only `gmail.send` and `userinfo.email` for the website, plus the add-on scopes, submit the app for Google's OAuth verification, then publish the add-on in the Marketplace SDK. The public or private choice cannot be changed later.

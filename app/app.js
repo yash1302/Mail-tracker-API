@@ -28,7 +28,12 @@ mongoConnection();
 const app = express();
 
 app.use(cors());
-app.use(express.json());
+// large enough for 500 contacts, the most one import allows
+app.use(express.json({ limit: "1mb" }));
+app.use((req, res, next) => {
+  req.body ??= {}; // no body was sent
+  next();
+});
 
 app.get("/", (req, res) => {
   res.send("API running ");
@@ -53,6 +58,22 @@ routes.forEach(({ path, route }) => {
   app.use(path, route);
 });
 
+// Database and unexpected errors must not show their details to the caller.
+const describeError = (error) => {
+  if (error.statusCode) return error;
+  if (error.name === "CastError") {
+    return { statusCode: 400, message: `${error.path} is not valid` };
+  }
+  if (error.name === "ValidationError") {
+    const fields = Object.keys(error.errors).join(", ");
+    return { statusCode: 400, message: `Not valid: ${fields}` };
+  }
+  if (error.code === 11000) {
+    return { statusCode: 409, message: "This already exists" };
+  }
+  return { statusCode: 500, message: "Something went wrong" };
+};
+
 app.use((error, req, res, next) => {
   console.error("Global error:", error);
 
@@ -60,9 +81,10 @@ app.use((error, req, res, next) => {
     return next(error);
   }
 
-  return res.status(error.statusCode || 500).json({
+  const { statusCode, message } = describeError(error);
+  return res.status(statusCode).json({
     success: false,
-    message: error.message || "Something went wrong",
+    message,
     // structured info, e.g. which recipients are missing which variables
     ...(error.details !== undefined && { details: error.details }),
   });

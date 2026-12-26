@@ -8,6 +8,11 @@ import {
   toVariableKey,
 } from "../../common/template.js";
 import { createHttpError } from "../../common/httpError.js";
+import {
+  isValidEmail,
+  normalizeEmail,
+  parseAddresses,
+} from "../../common/email.js";
 import { parseCsv } from "../../common/csv.js";
 import { getUserByIdService } from "./user.services.js";
 import {
@@ -35,17 +40,6 @@ const ROLE_MAILBOXES = new Set([
   "recruitment", "talent", "contact", "hello", "support", "admin", "team",
   "sales", "noreply", "no-reply", "office", "mail",
 ]);
-
-const EMAIL_REGEX = /^[^\s@<>()[\],;:"]+@[^\s@<>()[\],;:"]+\.[^\s@<>()[\],;:"]{2,}$/;
-
-// "Priya <PRIYA@acme.com>" -> "priya@acme.com"
-export const normalizeEmail = (raw = "") => {
-  const str = String(raw).trim();
-  const angle = str.match(/<([^>]+)>/);
-  return (angle ? angle[1] : str).trim().toLowerCase();
-};
-
-export const isValidEmail = (email) => EMAIL_REGEX.test(email);
 
 const capitalize = (word) =>
   word ? word[0].toUpperCase() + word.slice(1).toLowerCase() : word;
@@ -95,8 +89,9 @@ const normalizeVariableObject = (obj = {}) => {
  * Accepts a JSON string or an array of:
  *   { email, variables: {...} }  or  { email, firstName, company, ... }
  * Returns [{ email, variables }] with normalized emails and variable keys.
+ * Throws a 400 for invalid emails, unless checkEmails is false.
  */
-export const parseRecipientsInput = (value) => {
+export const parseRecipientsInput = (value, { checkEmails = true } = {}) => {
   if (value === undefined || value === null || value === "") return [];
   let list = value;
   if (typeof value === "string") {
@@ -110,12 +105,15 @@ export const parseRecipientsInput = (value) => {
     throw createHttpError(400, "recipients must be an array");
   }
 
-  return list
-    .filter((item) => item && typeof item === "object" && item.email)
-    .map(({ email, variables, ...rest }) => ({
-      email: normalizeEmail(email),
-      variables: normalizeVariableObject({ ...rest, ...(variables || {}) }),
-    }));
+  const items = list.filter(
+    (item) => item && typeof item === "object" && item.email,
+  );
+  if (checkEmails) parseAddresses(items.map((item) => item.email), "recipients");
+
+  return items.map(({ email, variables, ...rest }) => ({
+    email: normalizeEmail(email),
+    variables: normalizeVariableObject({ ...rest, ...(variables || {}) }),
+  }));
 };
 
 export const parseOnMissing = (value) => {

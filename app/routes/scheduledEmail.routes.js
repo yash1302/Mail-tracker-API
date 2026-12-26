@@ -1,7 +1,8 @@
 import express from "express";
 import { scheduleRoutesConstants } from "../../constants/routes.constants.js";
 import { responseHandler } from "../../common/messageHandlers.js";
-import upload from "../middleware/multer.js";
+import { uploadAttachments } from "../middleware/multer.js";
+import { runOnce } from "../services/limit.services.js";
 import { authenticateJwtToken } from "../../middleware/authentication.middleware.js";
 import {
   cancelScheduledEmailController,
@@ -27,14 +28,14 @@ const scheduleRoutes = express.Router();
 scheduleRoutes.post(
   SCHEDULE_EMAIL,
   authenticateJwtToken,
-  upload.array("files"),
+  uploadAttachments,
   async (req, res, next) => {
     try {
       const { id } = res.locals;
-      const result = await scheduleEmailController(
-        id,
-        req.body || {},
-        req.files || [],
+      const { body, files = [] } = req;
+      const result = await runOnce(
+        { userId: id, action: "schedule", body, files },
+        () => scheduleEmailController(id, body, files),
       );
       res.status(201).json(new responseHandler(result));
     } catch (error) {
@@ -82,7 +83,7 @@ scheduleRoutes.get(
 scheduleRoutes.put(
   UPDATE_SCHEDULED_EMAIL,
   authenticateJwtToken,
-  upload.array("files"),
+  uploadAttachments,
   async (req, res, next) => {
     try {
       const { id } = res.locals;

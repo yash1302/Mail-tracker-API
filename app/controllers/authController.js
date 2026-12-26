@@ -1,41 +1,42 @@
-import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
+import { google } from "googleapis";
 import {
   createUserService,
   findUserByEmailService,
+  findUserByGoogleIdService,
   getUserByIdService,
 } from "../services/user.services.js";
 import utils from "../../common/utils.js";
-import { authMessages } from "../messages/auth.messages.js";
-import GmailAccount from "../models/gmailAccountsModels.js";
-import { sendOtpService, verifyOtpService } from "../services/auth.services.js";
-import { logError, logInfo } from "../services/logs.services.js";
-import { google } from "googleapis";
-import { getGmailAccountByEmailAndUserIdService } from "../services/gmail.services.js";
+import { createHttpError } from "../../common/httpError.js";
+import { createOAuthState, readOAuthState } from "../../common/oauthState.js";
+import { requireString } from "../../common/validate.js";
+import { logError } from "../services/logs.services.js";
 import { createOAuth2Client } from "../config/google.js";
-const { USERPRESENT, LOGINFAILURE, UNAUTHORIZED } = authMessages;
 
-const { hashPassword, generateJwtToken, verifyPassword, generateRefreshToken } =
-  utils;
 dotenv.config();
+
+const { generateJwtToken, generateRefreshToken } = utils;
+
+const createAccessToken = (user) =>
+  generateJwtToken({ id: user.id, email: user.email, name: user.name });
+
+const googleSignIn = () => ({
+  purpose: "google-signin",
+  redirectUri: process.env.GMAIL_SIGNUP_OAUTH_REDIRECT_URI,
+});
 
 export const signupWithGoogle = async (req, res) => {
   try {
-    const oauth2Client = createOAuth2Client(
-      process.env.GMAIL_SIGNUP_OAUTH_REDIRECT_URI,
-    );
-
-    const url = oauth2Client.generateAuthUrl({
+    const { redirectUri } = googleSignIn();
+    const url = createOAuth2Client(redirectUri).generateAuthUrl({
       access_type: "offline",
       scope: [
         "https://www.googleapis.com/auth/userinfo.email",
         "https://www.googleapis.com/auth/userinfo.profile",
       ],
+      state: createOAuthState(res, googleSignIn()),
     });
-
-    console.log("Redirecting to Google OAuth URL:", url);
-
     res.redirect(url);
   } catch (error) {
     logError(`Google auth error: ${error.message}`);
@@ -45,63 +46,48 @@ export const signupWithGoogle = async (req, res) => {
   }
 };
 
-export const googleAuthCallback = async (req, res) => {
-  try {
-    const { code } = req.query;
+// Finds or creates the user for a Google profile.
+const getGoogleUser = async ({ id: googleId, email, name, verified_email }) => {
+  const known = await findUserByGoogleIdService(googleId);
+  if (known) return known;
+  if (verified_email === false) {
+    throw createHttpError(403, "Verify your email with Google first");
+  }
 
-    console.log("Received code from Google:", !!code);
-
-    const oauth2Client = createOAuth2Client(
-      process.env.GMAIL_SIGNUP_OAUTH_REDIRECT_URI,
-    );
-
-    const { tokens } = await oauth2Client.getToken(code);
-
-    oauth2Client.setCredentials(tokens);
-
-    console.log("Tokens received from Google:", {
-      accessToken: !!tokens.access_token,
-      refreshToken: !!tokens.refresh_token,
-    });
-
-    const oauth2 = google.oauth2({
-      auth: oauth2Client,
-      version: "v2",
-    });
-
-    const { data } = await oauth2.userinfo.get();
-
-    const { email, name, id: googleId } = data;
-
-    console.log("User info received from Google:", {
-      email,
-      name,
+  const user = await findUserByEmailService(email);
+  if (!user) {
+    return createUserService({
+      name: name || email.split("@")[0],
+      email: email.toLowerCase(),
+      provider: "google",
       googleId,
     });
+  }
+  if (user.googleId) {
+    throw createHttpError(409, "This email belongs to another Google account");
+  }
+  // An older account from when signup used a password.
+  user.googleId = googleId;
+  user.provider = "google";
+  return user.save();
+};
 
-    let user = await findUserByEmailService(googleId);
+export const googleAuthCallback = async (req, res) => {
+  try {
+    readOAuthState(req, res, googleSignIn());
+    const code = requireString(req.query.code, "code");
 
-    console.log("User found in database:", user);
+    const oauth2Client = createOAuth2Client(googleSignIn().redirectUri);
+    const { tokens } = await oauth2Client.getToken(code);
+    oauth2Client.setCredentials(tokens);
 
-    if (!user) {
-      user = await createUserService({
-        name,
-        email,
-        password: null,
-        provider: "google",
-        googleId,
-      });
-    }
+    const { data: profile } = await google
+      .oauth2({ auth: oauth2Client, version: "v2" })
+      .userinfo.get();
 
-    const token = await generateJwtToken({
-      id: user.id,
-      email: user.email,
-      name: user.name,
-    });
-
-    const refreshToken = await generateRefreshToken({
-      id: user.id,
-    });
+    const user = await getGoogleUser(profile);
+    const token = await createAccessToken(user);
+    const refreshToken = await generateRefreshToken({ id: user.id });
 
     res.redirect(
       `${process.env.FRONTEND_URL}/oauth-success` +
@@ -110,115 +96,21 @@ export const googleAuthCallback = async (req, res) => {
     );
   } catch (error) {
     logError(`Google auth error: ${error.message}`);
-    console.error("Google auth error:", error);
-
-    res.status(500).send("Google login failed");
-  }
-};
-
-export const signup = async (name, email, password) => {
-  try {
-    const existingUser = await findUserByEmailService(email);
-
-    if (existingUser) {
-      throw USERPRESENT;
-    }
-
-    const hashedPassword = await hashPassword(password);
-
-    const user = await createUserService({
-      name,
-      email,
-      password: hashedPassword,
-    });
-
-    const accessToken = await generateJwtToken({
-      id: user.id,
-      email: user.email,
-      name: user.name,
-    });
-
-    return accessToken;
-  } catch (error) {
-    console.error(error);
-    throw error;
-  }
-};
-
-export const login = async (email, password) => {
-  try {
-    const user = await findUserByEmailService(email);
-
-    if (!user) {
-      throw LOGINFAILURE;
-    }
-
-    const isMatch = await verifyPassword(password, user.password);
-
-    if (!isMatch) {
-      throw UNAUTHORIZED;
-    }
-
-    const accessToken = await generateJwtToken({
-      id: user.id,
-      email: user.email,
-      name: user.name,
-    });
-
-    return accessToken;
-  } catch (error) {
-    throw error;
-  }
-};
-
-export const sendOtp = async (email) => {
-  try {
-    const result = await sendOtpService(email);
-    logInfo(
-      `OTP sent to ${email} from auth controller with result ${result.message}`,
-    );
-    return { message: "OTP sent successfully" };
-  } catch (error) {
-    throw error;
-  }
-};
-
-export const verifyOtp = async (email, otp) => {
-  try {
-    await logInfo(`Verifying OTP for ${email}`);
-    await verifyOtpService(email, otp);
-
-    return { message: "OTP verified" };
-  } catch (error) {
-    await logError(`OTP verification failed for ${email}: ${error.message}`);
-    throw error;
+    console.error("Google auth error:", error.message);
+    res
+      .status(error.statusCode || 500)
+      .send(error.statusCode ? error.message : "Google login failed");
   }
 };
 
 export const refreshAccessTokenController = async (refreshToken) => {
+  let decoded;
   try {
-    if (!refreshToken) {
-      throw new Error("Refresh token is required");
-    }
-
-    const decoded = jwt.verify(refreshToken, process.env.JWT_SECRET);
-
-    const user = await getUserByIdService(decoded.id);
-
-    if (!user) {
-      throw new Error("User not found");
-    }
-
-    const newAccessToken = await generateJwtToken({
-      id: user.id,
-      email: user.email,
-      name: user.name,
-    });
-
-    return newAccessToken;
-  } catch (error) {
-    console.error("Refresh token error:", error);
-
-    throw new Error("Invalid refresh token");
+    decoded = jwt.verify(refreshToken, process.env.JWT_SECRET);
+  } catch {
+    throw createHttpError(401, "Invalid refresh token");
   }
+  const user = decoded.type === "refresh" && (await getUserByIdService(decoded.id));
+  if (!user) throw createHttpError(401, "Invalid refresh token");
+  return createAccessToken(user);
 };
