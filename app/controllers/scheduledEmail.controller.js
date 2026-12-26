@@ -1,5 +1,5 @@
 import dayjs from "dayjs";
-import utils, { stripHtml } from "../../common/utils.js";
+import utils, { previewText } from "../../common/utils.js";
 import { SCHEDULED_EMAIL_STATUS } from "../models/scheduledEmail.model.js";
 import {
   claimDueScheduledEmailService,
@@ -188,7 +188,7 @@ export const scheduleEmailController = async (userId, body = {}, files = []) => 
     bcc,
     subject,
     htmlBody: html,
-    bodyPreview: stripHtml(html).slice(0, 200),
+    bodyPreview: previewText(html),
     attachmentsMeta: [...draftAttachments, ...uploadedAttachments],
     draftId: body.draftId ? requireId(body.draftId, "draftId") : null,
     ...personalization,
@@ -264,7 +264,7 @@ export const updateScheduledEmailController = async (
   }
   if (body.body !== undefined) {
     update.htmlBody = optionalString(body.body, "body") || "";
-    update.bodyPreview = stripHtml(update.htmlBody).slice(0, 200);
+    update.bodyPreview = previewText(update.htmlBody);
   }
   requireContent({
     subject: update.subject ?? existing.subject,

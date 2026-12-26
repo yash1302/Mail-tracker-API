@@ -7,7 +7,7 @@ import {
   updateDraftService,
 } from "../services/draft.services.js";
 import { requireActiveGmailAccount } from "../services/gmail.services.js";
-import utils, { stripHtml } from "../../common/utils.js";
+import utils, { previewText, stripHtml } from "../../common/utils.js";
 import { createHttpError } from "../../common/httpError.js";
 import {
   LIMITS,
@@ -39,7 +39,7 @@ export const createDraftController = async (userId, files, body) => {
       subject,
       htmlBody: html,
       textBody: text,
-      bodyPreview: text.slice(0, 200),
+      bodyPreview: previewText(html),
       draftTitle: title,
       attachmentsMeta,
     });
@@ -109,7 +109,7 @@ export const updateDraftController = async (userId, id, body, files) => {
       subject: subject ?? existingDraft.subject,
       htmlBody: html,
       textBody: text,
-      bodyPreview: text.slice(0, 200),
+      bodyPreview: previewText(html),
       attachmentsMeta: finalAttachments,
       updatedAt: new Date(),
     });

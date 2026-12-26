@@ -4,6 +4,7 @@ import utils, {
   getGmailThreadUrl,
   getOAuthClient,
   replaceLinksWithTracking,
+  previewText,
   sanitizeEmailHtml,
   stripHtml,
 } from "../../common/utils.js";
@@ -258,7 +259,7 @@ export const sendFollowUpController = async (
         subject,
         htmlBody: finalHtml,
         textBody: stripHtml(finalHtml),
-        bodyPreview: stripHtml(finalHtml).slice(0, 200),
+        bodyPreview: previewText(finalHtml),
         trackingId,
         attachmentsMeta: [
           ...storedAttachments,

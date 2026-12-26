@@ -110,9 +110,22 @@ export const decodeEntities = (text) =>
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, "&");
 
+// Block ends and <br> become line breaks first, so "<p>Hi,</p><p>I'm"
+// reads "Hi,\nI'm" and not "Hi,I'm".
 // [^<>] instead of [^>] keeps this fast on long text full of "<".
+const BLOCK_END = /<\/(?:p|div|li|h[1-6]|tr|blockquote)\s*>|<br\s*\/?>/gi;
+
 export const stripHtml = (html) =>
-  html ? decodeEntities(html.replace(/<[^<>]*>/g, "")).trim() : "";
+  html
+    ? decodeEntities(html.replace(BLOCK_END, "\n").replace(/<[^<>]*>/g, ""))
+        .replace(/[ \t]+\n/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+    : "";
+
+// One line of plain text for list previews.
+export const previewText = (html, max = 200) =>
+  stripHtml(html).replace(/\s+/g, " ").slice(0, max);
 
 // This util is used to sanitize the HTML content of emails to prevent XSS attacks
 // and ensure that only safe and allowed HTML tags and attributes are included.

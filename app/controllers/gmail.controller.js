@@ -35,6 +35,7 @@ import utils, {
   getGmailThreadUrl,
   getOAuthClient,
   replaceLinksWithTracking,
+  previewText,
   sanitizeEmailHtml,
   stripHtml,
 } from "../../common/utils.js";
@@ -341,7 +342,7 @@ export const sendEmailController = async (
           subject: recipientSubject,
           htmlBody: finalHtml,
           textBody: stripHtml(finalHtml),
-          bodyPreview: stripHtml(finalHtml).slice(0, 200),
+          bodyPreview: previewText(finalHtml),
           // the template and the values used, so follow-ups can reuse them
           ...(personalized && {
             templateSubject: subject,
@@ -580,7 +581,7 @@ export const getDashboardKPIController = async (
 
     const [
       totalSent,
-      totalClicked,
+      clickedThreads,
       totalDrafts,
       followedUpThreads,
       oldInitialThreads,
@@ -595,9 +596,10 @@ export const getDashboardKPIController = async (
       }),
 
       // -----------------------------
-      // TOTAL CLICKS
+      // CLICKED THREADS (a thread with clicks on the first email and on a
+      // follow-up counts once, so the click rate never passes 100%)
       // -----------------------------
-      messageModel.countDocuments({
+      messageModel.distinct("threadId", {
         ...baseFilter,
         clicksCount: { $gt: 0 },
       }),
@@ -667,10 +669,15 @@ export const getDashboardKPIController = async (
     const replyRate =
       totalSent > 0 ? Math.round((totalReplied / totalSent) * 100) : 0;
 
-    const clickRate =
-      totalSent > 0 ? Math.round((totalClicked / totalSent) * 100) : 0;
+    const totalClicked = clickedThreads.length;
 
-    const interestedLeads = Math.max(totalClicked - totalReplied, 0);
+    const clickRate =
+      totalSent > 0 ? Math.min(Math.round((totalClicked / totalSent) * 100), 100) : 0;
+
+    // Clicked and not replied, counted per thread.
+    const interestedLeads = clickedThreads.filter(
+      (threadId) => !repliedSet.has(threadId.toString()),
+    ).length;
 
     const noResponse = Math.max(totalSent - totalReplied, 0);
 

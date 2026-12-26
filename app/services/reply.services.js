@@ -1,6 +1,7 @@
 import messageModel from "../models/messageModel.js";
 import {
   cleanReplyBody,
+  previewText,
   sanitizeReplyHtml,
   stripHtml,
   textToHtml,
@@ -75,7 +76,7 @@ export const recordRepliesService = async ({ account, threadId, messages }) => {
             subject: getHeader(reply, "Subject"),
             htmlBody,
             textBody,
-            bodyPreview: textBody.slice(0, 200),
+            bodyPreview: previewText(htmlBody),
             rfcMessageId: getHeader(reply, "Message-ID"),
             isReplied: true,
             receivedAt: new Date(Number(reply.internalDate)),
